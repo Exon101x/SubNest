@@ -1,0 +1,619 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Pause,
+  Play,
+  Square,
+  Upload,
+  Eye,
+  Settings2,
+} from 'lucide-react';
+import {
+  FORMAT_META,
+  type BotSettings,
+  type BotStatus,
+  type JobRecord,
+  type SystemDiagnostics,
+  type WorkerSlotSnapshot,
+} from '../shared/types.ts';
+import { api } from '../lib/api.ts';
+import {
+  computeModelBaselineBytesPerSec,
+  estimateJobRemaining,
+  syncJobSpeedTrackers,
+  type JobSpeedTracker,
+} from '../lib/etrEstimator.ts';
+import {
+  formatBytes,
+  formatDuration,
+  formatRelativeTime,
+  isActiveJobStatus,
+  statusLabel,
+} from '../lib/formatters.ts';
+import { EngineLoadBar } from './EngineLoadBar.tsx';
+import { JobStatusDonut } from './JobStatusDonut.tsx';
+
+interface QueueMonitorViewProps {
+  jobs: JobRecord[];
+  settings: BotSettings | null;
+  botStatus: BotStatus | null;
+  diagnostics: SystemDiagnostics | null;
+  authToken: string | null;
+  onOpenUpload: () => void;
+  onInspectJob: (id: string) => void;
+  onGoToSetup: () => void;
+  onToast: (tone: 'info' | 'success' | 'error', msg: string) => void;
+}
+
+export function QueueMonitorView({
+  jobs,
+  settings,
+  botStatus,
+  diagnostics,
+  authToken,
+  onOpenUpload,
+  onInspectJob,
+  onGoToSetup,
+  onToast,
+}: QueueMonitorViewProps) {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [nowTick, setNowTick] = useState(Date.now());
+  const speedTrackersRef = useRef<Map<string, JobSpeedTracker>>(new Map());
+
+  const activeJobs = useMemo(
+    () => jobs.filter((j) => isActiveJobStatus(j.status)),
+    [jobs],
+  );
+  const queuedJobs = jobs
+    .filter((j) => j.status === 'queued')
+    .sort((a, b) => {
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+  const hasRetryCountdown = queuedJobs.some((j) => Boolean(j.nextRetryAt));
+  const completedCount = jobs.filter((j) => j.status === 'completed').length;
+  const recentCompleted = jobs.filter((j) => j.status === 'completed').slice(0, 5);
+
+  const tinyBaselineBps = useMemo(
+    () => computeModelBaselineBytesPerSec(jobs, 'whisper-tiny'),
+    [jobs],
+  );
+  const baseBaselineBps = useMemo(
+    () => computeModelBaselineBytesPerSec(jobs, 'whisper-base'),
+    [jobs],
+  );
+
+  const [trackerSnapshot, setTrackerSnapshot] = useState<Map<string, JobSpeedTracker>>(
+    () => new Map(),
+  );
+
+  // Sync EMA speed trackers in an effect so render calculations remain pure
+  useEffect(() => {
+    const busyInputs = activeJobs.map((job) => ({
+      jobId: job.id,
+      fileSizeBytes: job.fileSizeBytes,
+      progress: job.progress,
+      startedAt: job.startedAt,
+      baselineBps: job.model === 'whisper-base' ? baseBaselineBps : tinyBaselineBps,
+    }));
+    syncJobSpeedTrackers({
+      activeJobs: busyInputs,
+      nowMs: Date.now(),
+      trackers: speedTrackersRef.current,
+    });
+    setTrackerSnapshot(new Map(speedTrackersRef.current));
+  }, [activeJobs, baseBaselineBps, tinyBaselineBps]);
+
+  useEffect(() => {
+    if (activeJobs.length === 0 && !hasRetryCountdown) return;
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeJobs.length, hasRetryCountdown]);
+
+  const handleTogglePause = async () => {
+    if (!settings || queueBusy) return;
+    setQueueBusy(true);
+    try {
+      if (settings.queuePaused) {
+        await api.resumeQueue(authToken);
+        onToast('success', 'Worker pool resumed.');
+      } else {
+        await api.pauseQueue(authToken);
+        onToast('info', 'Worker pool paused.');
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not update queue state');
+    } finally {
+      setQueueBusy(false);
+    }
+  };
+
+  const handlePrioritize = async (job: JobRecord) => {
+    setBusyId(job.id);
+    try {
+      await api.prioritizeJob(authToken, job.id);
+      onToast('success', `Moved ${job.fileName} to top of queue.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Prioritize failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCancelById = async (jobId: string, fileName: string) => {
+    setBusyId(jobId);
+    try {
+      await api.cancelJob(authToken, jobId);
+      onToast('info', `Canceled ${fileName}.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Cancel failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const cachedModels = diagnostics?.models.filter((m) => m.cached).length ?? 0;
+  const maxWorkers = diagnostics?.maxWorkers ?? settings?.maxConcurrentJobs ?? 2;
+  const maxQueueDepth = settings?.maxQueueDepth ?? 50;
+
+  const workerSlots: WorkerSlotSnapshot[] =
+    diagnostics?.workerSlots ??
+    Array.from({ length: maxWorkers }, (_, idx) => ({
+      slotIndex: idx,
+      jobId: null,
+      fileName: null,
+      senderName: null,
+      model: null,
+      status: 'idle' as const,
+      stageDetail: 'Idle — ready for next task',
+      progress: 0,
+      startedAt: null,
+      attemptCount: 0,
+      maxAttempts: 0,
+    }));
+
+  return (
+    <div className="space-y-6">
+      {/* Quiet 4-Column Operational Summary */}
+      <section
+        aria-label="Operational summary"
+        className="grid grid-cols-2 divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+      >
+        <div className="px-5 py-4">
+          <p className="text-xs font-medium text-[#64748B]">Active Workers</p>
+          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums">
+            {activeJobs.length} / {maxWorkers}
+          </p>
+          <p className="mt-1 truncate text-xs text-[#64748B]">
+            {settings?.queuePaused
+              ? 'Pool paused'
+              : activeJobs.length > 0
+                ? 'Pipelined local execution'
+                : `FFmpeg ${diagnostics?.ffmpegAvailable ? 'ready' : 'missing'}`}
+          </p>
+        </div>
+
+        <div className="px-5 py-4">
+          <p className="text-xs font-medium text-[#64748B]">Pending Queue</p>
+          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums">
+            {queuedJobs.length} / {maxQueueDepth}
+          </p>
+          <p className="mt-1 text-xs text-[#64748B]">
+            Fair per-chat cap ({settings?.maxQueuedPerChat ?? 5}/chat)
+          </p>
+        </div>
+
+        <div className="px-5 py-4">
+          <p className="text-xs font-medium text-[#64748B]">Completed Jobs</p>
+          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums">
+            {completedCount}
+          </p>
+          <p className="mt-1 text-xs text-[#64748B]">
+            {cachedModels}/2 Whisper models cached
+          </p>
+        </div>
+
+        <div className="px-5 py-4">
+          <p className="text-xs font-medium text-[#64748B]">Telegram Bot</p>
+          <p
+            className={`mt-1.5 text-xl font-semibold ${
+              botStatus?.running
+                ? 'text-[#16A34A]'
+                : botStatus?.tokenConfigured
+                  ? 'text-[#D97706]'
+                  : 'text-[#475569]'
+            }`}
+          >
+            {botStatus?.running
+              ? 'Polling'
+              : botStatus?.tokenConfigured
+                ? 'Stopped'
+                : 'Local Mode'}
+          </p>
+          <p className="mt-1 truncate text-xs text-[#64748B]">
+            {botStatus?.username
+              ? `@${botStatus.username}`
+              : 'Configure token in Bot Setup'}
+          </p>
+        </div>
+      </section>
+
+      {/* Live CPU, Host Memory, Stage Pipelines, and Memory Guard Telemetry */}
+      <EngineLoadBar diagnostics={diagnostics} settings={settings} />
+
+      {/* Non-blocking Telegram Bot token notice when running in Local Mode */}
+      {botStatus && !botStatus.tokenConfigured && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-[#0F172A]">
+              Running in Local Test Mode — Telegram bot token not detected
+            </p>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              Upload any video or audio file now to test multi-task local Whisper subtitling, or add{' '}
+              <span className="font-mono text-[#334155]">TELEGRAM_BOT_TOKEN</span> in server secrets to enable Telegram polling.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onGoToSetup}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC]"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              Bot Setup
+            </button>
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B]"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Upload Media
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Live Worker Slots + Status Distribution Split */}
+      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-[minmax(0,1fr)_350px]">
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">
+                Worker Pool Slots ({activeJobs.length} / {maxWorkers} busy)
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Pipelined FFmpeg extraction, local Whisper ONNX inference, and delivery
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {settings?.queuePaused ? (
+                <button
+                  type="button"
+                  onClick={handleTogglePause}
+                  disabled={queueBusy}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B]"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Resume Pool
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenUpload}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC]"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#475569]" />
+                  Enqueue Media
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-1 flex-col divide-y divide-[#E2E8F0]">
+            {workerSlots.map((slot) => {
+              const isBusy = slot.jobId !== null && slot.status !== 'idle';
+              const job = slot.jobId ? jobs.find((j) => j.id === slot.jobId) ?? null : null;
+              const elapsedSec = slot.startedAt
+                ? Math.max(0, Math.floor((nowTick - new Date(slot.startedAt).getTime()) / 1000))
+                : 0;
+
+              if (!isBusy) {
+                const isThrottled = slot.stageDetail.toLowerCase().includes('memory guard');
+                return (
+                  <div
+                    key={slot.slotIndex}
+                    className="flex items-center justify-between gap-4 px-5 py-4 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="font-mono font-medium text-[#64748B] tabular-nums">
+                        Slot {slot.slotIndex + 1}
+                      </span>
+                      <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                      <span className={isThrottled ? 'font-medium text-[#D97706]' : 'text-[#64748B]'}>
+                        {slot.stageDetail}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] text-[#94A3B8] tabular-nums">
+                      0%
+                    </span>
+                  </div>
+                );
+              }
+
+              const baselineBps =
+                slot.model === 'whisper-base' ? baseBaselineBps : tinyBaselineBps;
+              const etaEstimate = estimateJobRemaining({
+                jobId: slot.jobId!,
+                fileSizeBytes: job?.fileSizeBytes ?? 0,
+                progress: slot.progress,
+                startedAt: slot.startedAt,
+                nowMs: nowTick,
+                baselineBps,
+                tracker: trackerSnapshot.get(slot.jobId!),
+              });
+
+              return (
+                <div key={slot.slotIndex} className="px-5 py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-x-2">
+                        <span className="font-mono text-xs font-semibold text-[#2563EB] tabular-nums">
+                          Slot {slot.slotIndex + 1}
+                        </span>
+                        <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                        <p className="truncate text-sm font-semibold text-[#0F172A]">
+                          {slot.fileName}
+                        </p>
+                      </div>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B]">
+                        <span className="font-medium text-[#2563EB]">
+                          {statusLabel(slot.status === 'idle' ? 'queued' : slot.status)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{slot.senderName ?? 'Local Upload'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{slot.model}</span>
+                        {job && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              {formatBytes(job.fileSizeBytes)}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {job.requestedFormats.map((f) => FORMAT_META[f].shortLabel).join(', ')}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-[#334155] tabular-nums">
+                          {etaEstimate.formattedSpeed}
+                        </span>
+                        {slot.attemptCount > 1 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono font-medium text-[#D97706] tabular-nums">
+                              Attempt {slot.attemptCount}/{slot.maxAttempts}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="text-sm font-semibold text-[#2563EB]">{slot.progress}%</p>
+                        <p className="text-[11px] text-[#64748B]">
+                          Elapsed {formatDuration(elapsedSec)} · ETR{' '}
+                          <span className="font-medium text-[#0F172A]">
+                            {etaEstimate.formattedEta}
+                          </span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCancelById(slot.jobId!, slot.fileName ?? 'job')}
+                        disabled={busyId === slot.jobId}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+                    <div
+                      className="h-full bg-[#2563EB] transition-[width] duration-200 ease-out"
+                      style={{ width: `${slot.progress}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <p className="text-[#475569]">{slot.stageDetail}</p>
+                    <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                      Est. remaining {etaEstimate.formattedEta}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <JobStatusDonut jobs={jobs} />
+      </div>
+
+      {/* Queue Management Table */}
+      <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">
+              Pending Queue ({queuedJobs.length} / {maxQueueDepth})
+            </h2>
+            <p className="text-xs text-[#64748B]">
+              Per-chat fair round-robin scheduling with exponential-backoff retries
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleTogglePause}
+            disabled={queueBusy || !settings}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40"
+          >
+            {settings?.queuePaused ? (
+              <>
+                <Play className="h-3.5 w-3.5 text-[#16A34A]" />
+                Resume Queue
+              </>
+            ) : (
+              <>
+                <Pause className="h-3.5 w-3.5 text-[#D97706]" />
+                Pause Queue
+              </>
+            )}
+          </button>
+        </div>
+
+        {queuedJobs.length === 0 ? (
+          <div className="flex flex-col items-center justify-center px-6 py-9 text-center">
+            <p className="text-xs font-medium text-[#334155]">Pending queue is empty</p>
+            <p className="mt-1 max-w-md text-xs text-[#64748B]">
+              Incoming Telegram videos and local uploads will be scheduled fairly across active worker slots.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]">
+                  <th className="px-5 py-2.5 font-medium">#</th>
+                  <th className="px-4 py-2.5 font-medium">Media File</th>
+                  <th className="px-4 py-2.5 font-medium">Source</th>
+                  <th className="px-4 py-2.5 font-medium">Model &amp; Outputs</th>
+                  <th className="px-4 py-2.5 font-medium">Schedule</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Size</th>
+                  <th className="px-5 py-2.5 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {queuedJobs.map((job, idx) => {
+                  const retryWaitSec = job.nextRetryAt
+                    ? Math.max(0, Math.ceil((Date.parse(job.nextRetryAt) - nowTick) / 1000))
+                    : 0;
+                  return (
+                    <tr key={job.id} className="transition-colors hover:bg-[#F8FAFC]">
+                      <td className="px-5 py-2.5 font-mono text-[#64748B] tabular-nums">
+                        {idx + 1}
+                      </td>
+                      <td className="max-w-[230px] px-4 py-2.5">
+                        <p className="truncate font-medium text-[#0F172A]">{job.fileName}</p>
+                        <p className="text-[11px] text-[#64748B]">
+                          Queued {formatRelativeTime(job.createdAt)}
+                          {job.priority > 0 ? ' · High priority' : ''}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-[#475569]">
+                        {job.source === 'telegram' ? job.senderName : 'Local Upload'}
+                      </td>
+                      <td className="px-4 py-2.5 text-[#475569]">
+                        <span className="font-mono text-[#0F172A]">{job.model}</span>
+                        <span className="mx-1.5 text-[#CBD5E1]">·</span>
+                        <span>
+                          {job.requestedFormats.map((f) => FORMAT_META[f].shortLabel).join(', ')}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        {retryWaitSec > 0 ? (
+                          <span className="font-mono font-medium text-[#D97706] tabular-nums">
+                            Retry {job.attemptCount + 1}/{job.maxAttempts} in {retryWaitSec}s
+                          </span>
+                        ) : job.attemptCount > 0 ? (
+                          <span className="font-mono text-[#D97706] tabular-nums">
+                            Retry {job.attemptCount + 1}/{job.maxAttempts} ready
+                          </span>
+                        ) : (
+                          <span className="text-[#64748B]">Fair queue</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#475569] tabular-nums">
+                        {formatBytes(job.fileSizeBytes)}
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {(idx > 0 || retryWaitSec > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => handlePrioritize(job)}
+                              disabled={busyId === job.id}
+                              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                              {retryWaitSec > 0 ? 'Run Now' : 'Prioritize'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleCancelById(job.id, job.fileName)}
+                            disabled={busyId === job.id}
+                            className="rounded border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Recently Completed Quick Access */}
+      {recentCompleted.length > 0 && (
+        <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+          <div className="border-b border-[#E2E8F0] px-5 py-3.5">
+            <h2 className="text-sm font-semibold text-[#0F172A]">Recently Completed</h2>
+          </div>
+          <div className="divide-y divide-[#E2E8F0]">
+            {recentCompleted.map((job) => (
+              <div
+                key={job.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-[#F8FAFC]"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-[#0F172A]">{job.fileName}</p>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B]">
+                    <span className="font-medium text-[#16A34A]">Completed</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{job.segmentCount} cues</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono">{job.model}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">
+                      {job.processingMs ? `${(job.processingMs / 1000).toFixed(1)}s` : '—'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatRelativeTime(job.completedAt)}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onInspectJob(job.id)}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
+                >
+                  <Eye className="h-3.5 w-3.5 text-[#475569]" />
+                  Inspect Subtitles
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

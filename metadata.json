@@ -1,0 +1,6 @@
+{
+  "name": "SubLocal — Private Whisper Subtitle Bot & Console",
+  "description": "Private, on-device Whisper subtitle generator Telegram bot with local FFmpeg processing and a lightweight real-time administrator monitoring console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

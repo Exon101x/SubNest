@@ -1,0 +1,743 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Check, DownloadCloud, Lock, Power, RotateCcw, Save, ShieldCheck } from 'lucide-react';
+import {
+  FORMAT_META,
+  SUPPORTED_LANGUAGES,
+  type BotSettings,
+  type BotStatus,
+  type SubtitleFormat,
+  type SystemDiagnostics,
+  type WhisperModelId,
+} from '../shared/types.ts';
+import { api } from '../lib/api.ts';
+import { formatClockTime } from '../lib/formatters.ts';
+import { TelegramBotPreview } from './TelegramBotPreview.tsx';
+
+interface BotSetupViewProps {
+  settings: BotSettings | null;
+  botStatus: BotStatus | null;
+  diagnostics: SystemDiagnostics | null;
+  authToken: string | null;
+  onTokenUpdated: (token: string | null) => void;
+  onToast: (tone: 'info' | 'success' | 'error', msg: string) => void;
+}
+
+const ALL_FORMATS: SubtitleFormat[] = ['srt', 'vtt', 'ass', 'txt', 'json', 'burned_mp4'];
+
+const BOT_COMMANDS = [
+  { cmd: '/start', desc: 'Home card with one-tap presets and active chat settings' },
+  { cmd: '/format', desc: 'Toggle SRT, VTT, ASS, TXT, JSON, or Burned-in MP4 inline' },
+  { cmd: '/style', desc: 'Customize subtitle font, color, box backdrop & placement' },
+  { cmd: '/model', desc: 'Switch Whisper Tiny/Base and transcription language' },
+  { cmd: '/status', desc: 'Live job status with one-tap refresh and cancel' },
+  { cmd: '/cancel', desc: 'Stop your latest active or queued transcription job' },
+  { cmd: '/help', desc: 'Supported audio/video types and 20 MB Bot API limit' },
+];
+
+function parseChatIds(text: string): string[] {
+  return text
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^-?\d+$/.test(s));
+}
+
+export function BotSetupView({
+  settings,
+  botStatus,
+  diagnostics,
+  authToken,
+  onTokenUpdated,
+  onToast,
+}: BotSetupViewProps) {
+  const [defaultModel, setDefaultModel] = useState<WhisperModelId>('whisper-tiny');
+  const [defaultLanguage, setDefaultLanguage] = useState<string>('auto');
+  const [defaultFormats, setDefaultFormats] = useState<SubtitleFormat[]>(['srt', 'vtt', 'txt']);
+  const [allowedChatsText, setAllowedChatsText] = useState('');
+  const [maxDurationMinutes, setMaxDurationMinutes] = useState(30);
+  const [autoDeleteSourceMedia, setAutoDeleteSourceMedia] = useState(true);
+  const [maxConcurrentJobs, setMaxConcurrentJobs] = useState(2);
+  const [maxRetries, setMaxRetries] = useState(2);
+  const [maxQueueDepth, setMaxQueueDepth] = useState(50);
+  const [maxQueuedPerChat, setMaxQueuedPerChat] = useState(5);
+  const [memoryGuardThresholdPct, setMemoryGuardThresholdPct] = useState(85);
+
+  const [saving, setSaving] = useState(false);
+  const [togglingBot, setTogglingBot] = useState(false);
+  const [preloadingModel, setPreloadingModel] = useState<WhisperModelId | null>(null);
+
+  const [newPasscode, setNewPasscode] = useState('');
+  const [savingPasscode, setSavingPasscode] = useState(false);
+
+  const syncFromSettings = (s: BotSettings) => {
+    setDefaultModel(s.defaultModel);
+    setDefaultLanguage(s.defaultLanguage);
+    setDefaultFormats(s.defaultFormats);
+    setAllowedChatsText(s.allowedChatIds.join(', '));
+    setMaxDurationMinutes(s.maxDurationMinutes);
+    setAutoDeleteSourceMedia(s.autoDeleteSourceMedia);
+    setMaxConcurrentJobs(s.maxConcurrentJobs);
+    setMaxRetries(s.maxRetries);
+    setMaxQueueDepth(s.maxQueueDepth);
+    setMaxQueuedPerChat(s.maxQueuedPerChat);
+    setMemoryGuardThresholdPct(s.memoryGuardThresholdPct);
+  };
+
+  useEffect(() => {
+    if (!settings) return;
+    syncFromSettings(settings);
+  }, [settings]);
+
+  const isDirty = useMemo(() => {
+    if (!settings) return false;
+    const savedFormats = [...settings.defaultFormats].sort().join(',');
+    const draftFormats = [...defaultFormats].sort().join(',');
+    const savedChats = settings.allowedChatIds.join(',');
+    const draftChats = parseChatIds(allowedChatsText).join(',');
+
+    return (
+      defaultModel !== settings.defaultModel ||
+      defaultLanguage !== settings.defaultLanguage ||
+      draftFormats !== savedFormats ||
+      draftChats !== savedChats ||
+      maxDurationMinutes !== settings.maxDurationMinutes ||
+      autoDeleteSourceMedia !== settings.autoDeleteSourceMedia ||
+      maxConcurrentJobs !== settings.maxConcurrentJobs ||
+      maxRetries !== settings.maxRetries ||
+      maxQueueDepth !== settings.maxQueueDepth ||
+      maxQueuedPerChat !== settings.maxQueuedPerChat ||
+      memoryGuardThresholdPct !== settings.memoryGuardThresholdPct
+    );
+  }, [
+    settings,
+    defaultModel,
+    defaultLanguage,
+    defaultFormats,
+    allowedChatsText,
+    maxDurationMinutes,
+    autoDeleteSourceMedia,
+    maxConcurrentJobs,
+    maxRetries,
+    maxQueueDepth,
+    maxQueuedPerChat,
+    memoryGuardThresholdPct,
+  ]);
+
+  const toggleFormat = (fmt: SubtitleFormat) => {
+    setDefaultFormats((prev) => {
+      if (prev.includes(fmt)) {
+        const next = prev.filter((f) => f !== fmt);
+        return next.length > 0 ? next : ['srt'];
+      }
+      return [...prev, fmt];
+    });
+  };
+
+  const handleApplyPreviewPreset = (preset: {
+    model: WhisperModelId;
+    formats: SubtitleFormat[];
+    label: string;
+  }) => {
+    setDefaultModel(preset.model);
+    setDefaultFormats(preset.formats);
+    onToast('info', `Loaded "${preset.label}" preset into draft. Click Save Settings to persist.`);
+  };
+
+  const handleResetDraft = () => {
+    if (!settings) return;
+    syncFromSettings(settings);
+    onToast('info', 'Reverted unsaved settings changes.');
+  };
+
+  const handleToggleBot = async () => {
+    if (!botStatus || togglingBot) return;
+    setTogglingBot(true);
+    try {
+      const next = !botStatus.running;
+      const res = await api.toggleBot(authToken, next);
+      if (res.botStatus.running) {
+        onToast('success', `Telegram bot @${res.botStatus.username ?? 'bot'} is now polling.`);
+      } else if (res.botStatus.lastError) {
+        onToast('error', res.botStatus.lastError);
+      } else {
+        onToast('info', 'Telegram bot polling stopped.');
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to toggle Telegram bot');
+    } finally {
+      setTogglingBot(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const allowedChatIds = parseChatIds(allowedChatsText);
+
+      await api.updateSettings(authToken, {
+        defaultModel,
+        defaultLanguage,
+        defaultFormats,
+        allowedChatIds,
+        maxDurationMinutes,
+        autoDeleteSourceMedia,
+        maxConcurrentJobs,
+        maxRetries,
+        maxQueueDepth,
+        maxQueuedPerChat,
+        memoryGuardThresholdPct,
+      });
+      onToast('success', 'Saved bot, concurrency, and local Whisper settings.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to save settings');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePreloadModel = async (modelId: WhisperModelId) => {
+    setPreloadingModel(modelId);
+    try {
+      await api.preloadModel(authToken, modelId);
+      onToast('success', `${modelId} weights cached locally and ready.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : `Failed to preload ${modelId}`);
+    } finally {
+      setPreloadingModel(null);
+    }
+  };
+
+  const handleSetPasscode = async (passcodeValue: string | null) => {
+    setSavingPasscode(true);
+    try {
+      const res = await api.updatePasscode(authToken, passcodeValue);
+      onTokenUpdated(res.token ?? null);
+      setNewPasscode('');
+      onToast(
+        'success',
+        res.passcodeRequired
+          ? 'Console passcode enabled on server.'
+          : 'Console passcode removed.',
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to update passcode');
+    } finally {
+      setSavingPasscode(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 1. Balanced 2-Column Top Band: Bot Connection + Interactive Live Telegram UI Preview */}
+      <div className="grid grid-cols-1 items-stretch gap-6 xl:grid-cols-[minmax(0,1fr)_430px]">
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] px-5 py-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">Telegram Bot Connection</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Direct HTTPS long-polling with server-side{' '}
+                <span className="font-mono text-[#334155]">TELEGRAM_BOT_TOKEN</span>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleToggleBot}
+              disabled={!botStatus?.tokenConfigured || togglingBot}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                botStatus?.running
+                  ? 'border border-[#FECACA] bg-[#FFFFFF] text-[#DC2626] hover:bg-[#FEF2F2]'
+                  : 'bg-[#0F172A] text-white hover:bg-[#1E293B]'
+              }`}
+            >
+              <Power className="h-3.5 w-3.5" />
+              {togglingBot
+                ? 'Updating...'
+                : botStatus?.running
+                  ? 'Stop Polling'
+                  : 'Start Polling'}
+            </button>
+          </div>
+
+          {/* Connection Diagnostics Strip */}
+          <div className="grid grid-cols-2 divide-y divide-[#E2E8F0] border-b border-[#E2E8F0] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+            <div className="px-5 py-3.5">
+              <p className="text-[11px] font-medium text-[#64748B]">Server Secret</p>
+              <p
+                className={`mt-1 text-xs font-semibold ${
+                  botStatus?.tokenConfigured ? 'text-[#16A34A]' : 'text-[#D97706]'
+                }`}
+              >
+                {botStatus?.tokenConfigured ? 'Detected' : 'Not set'}
+              </p>
+            </div>
+            <div className="px-5 py-3.5">
+              <p className="text-[11px] font-medium text-[#64748B]">Polling State</p>
+              <p className="mt-1 text-xs font-semibold text-[#0F172A]">
+                {botStatus?.running ? 'Active' : 'Stopped'}
+              </p>
+            </div>
+            <div className="px-5 py-3.5">
+              <p className="text-[11px] font-medium text-[#64748B]">Bot Handle</p>
+              <p className="mt-1 truncate font-mono text-xs text-[#0F172A]">
+                {botStatus?.username ? `@${botStatus.username}` : '—'}
+              </p>
+            </div>
+            <div className="px-5 py-3.5">
+              <p className="text-[11px] font-medium text-[#64748B]">Last Heartbeat</p>
+              <p className="mt-1 font-mono text-xs text-[#0F172A] tabular-nums">
+                {formatClockTime(botStatus?.lastPollAt)}
+              </p>
+            </div>
+          </div>
+
+          {botStatus?.lastError && (
+            <div className="border-b border-[#FECACA] bg-[#FEF2F2] px-5 py-2.5 text-xs text-[#991B1B]">
+              {botStatus.lastError}
+            </div>
+          )}
+
+          {/* Setup Instructions & Registered Commands */}
+          <div className="flex flex-1 flex-col justify-between divide-y divide-[#E2E8F0]">
+            <div className="px-5 py-4">
+              <p className="text-xs font-semibold text-[#0F172A]">Connecting Your Telegram Bot</p>
+              <ol className="mt-2 space-y-1.5 text-xs text-[#475569]">
+                <li>
+                  1. Message <span className="font-mono text-[#0F172A]">@BotFather</span> on Telegram and run{' '}
+                  <span className="font-mono text-[#0F172A]">/newbot</span> to create a bot token.
+                </li>
+                <li>
+                  2. Set <span className="font-mono text-[#0F172A]">TELEGRAM_BOT_TOKEN</span> in your server environment secrets (never entered in browser forms).
+                </li>
+                <li>
+                  3. Click <span className="font-medium text-[#0F172A]">Start Polling</span>, then send any video, audio file, or voice note to receive live progress cards and subtitles.
+                </li>
+              </ol>
+            </div>
+
+            <div className="px-5 py-4">
+              <p className="mb-2.5 text-xs font-semibold text-[#0F172A]">
+                Registered Bot Commands
+              </p>
+              <div className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+                {BOT_COMMANDS.map((item) => (
+                  <div key={item.cmd} className="flex items-baseline gap-2.5 text-xs">
+                    <span className="w-16 shrink-0 font-mono font-medium text-[#2563EB]">
+                      {item.cmd}
+                    </span>
+                    <span className="text-[#475569]">{item.desc}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <TelegramBotPreview
+          botUsername={botStatus?.username ?? null}
+          model={defaultModel}
+          language={defaultLanguage}
+          formats={defaultFormats}
+          subtitleStyle={settings?.defaultSubtitleStyle}
+          autoDeleteSourceMedia={autoDeleteSourceMedia}
+          onToggleFormat={toggleFormat}
+          onApplyPreset={handleApplyPreviewPreset}
+        />
+      </div>
+
+      {/* 2. Engine Defaults, Multi-Task Pool & Privacy Rules */}
+      <form onSubmit={handleSaveSettings} className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+          <div>
+            <div className="flex flex-wrap items-baseline gap-2.5">
+              <h2 className="text-sm font-semibold text-[#0F172A]">
+                Engine Defaults &amp; Privacy Rules
+              </h2>
+              {isDirty && (
+                <span className="text-xs font-medium text-[#D97706]">Unsaved changes</span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              Applied to new Telegram chats unless overridden via /format or /model
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isDirty && (
+              <button
+                type="button"
+                onClick={handleResetDraft}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving || !isDirty}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                isDirty
+                  ? 'bg-[#2563EB] hover:bg-[#1D4ED8]'
+                  : 'bg-[#0F172A] hover:bg-[#1E293B]'
+              }`}
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saving ? 'Saving...' : 'Save Settings'}
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-5 px-5 py-5">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div>
+              <label htmlFor="cfg-model" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                Default Whisper Model
+              </label>
+              <select
+                id="cfg-model"
+                value={defaultModel}
+                onChange={(e) => setDefaultModel(e.target.value as WhisperModelId)}
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+              >
+                <option value="whisper-tiny">Whisper Tiny (Fast)</option>
+                <option value="whisper-base">Whisper Base (Accurate)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="cfg-lang" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                Default Language
+              </label>
+              <select
+                id="cfg-lang"
+                value={defaultLanguage}
+                onChange={(e) => setDefaultLanguage(e.target.value)}
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="cfg-duration" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                Max Media Duration (Minutes)
+              </label>
+              <input
+                id="cfg-duration"
+                type="number"
+                min={1}
+                max={180}
+                value={maxDurationMinutes}
+                onChange={(e) => setMaxDurationMinutes(Number(e.target.value) || 30)}
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-2 block text-xs font-medium text-[#334155]">
+              Default Subtitle Output Formats
+            </span>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+              {ALL_FORMATS.map((fmt) => {
+                const active = defaultFormats.includes(fmt);
+                return (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => toggleFormat(fmt)}
+                    className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC]'
+                    }`}
+                  >
+                    <span className="whitespace-nowrap">{FORMAT_META[fmt].shortLabel}</span>
+                    {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="cfg-chats" className="mb-1.5 block text-xs font-medium text-[#334155]">
+              Allowed Telegram Chat IDs (Optional Allowlist)
+            </label>
+            <input
+              id="cfg-chats"
+              type="text"
+              value={allowedChatsText}
+              onChange={(e) => setAllowedChatsText(e.target.value)}
+              placeholder="Leave empty to allow all chats, or enter comma-separated IDs (e.g. 123456789, -100987654)"
+              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+            />
+          </div>
+
+          {/* Multi-Task Engine Concurrency, Retries & Backpressure */}
+          <div className="border-t border-[#E2E8F0] pt-5">
+            <div className="mb-3">
+              <h3 className="text-xs font-semibold text-[#0F172A]">
+                Multi-Task Pool, Retries &amp; Backpressure
+              </h3>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Controls live worker slot count, exponential-backoff retries, fair queue limits, and host memory throttling
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <span className="mb-1.5 block text-xs font-medium text-[#334155]">
+                  Worker Slots
+                </span>
+                <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1">
+                  {[1, 2, 3, 4].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setMaxConcurrentJobs(n)}
+                      className={`flex-1 rounded py-1 font-mono text-xs font-medium tabular-nums transition-colors ${
+                        maxConcurrentJobs === n
+                          ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
+                          : 'text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="cfg-retries" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                  Auto-Retries (0–5)
+                </label>
+                <input
+                  id="cfg-retries"
+                  type="number"
+                  min={0}
+                  max={5}
+                  value={maxRetries}
+                  onChange={(e) => setMaxRetries(Math.min(5, Math.max(0, Number(e.target.value) || 0)))}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="cfg-qdepth" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                  Max Queue Depth
+                </label>
+                <input
+                  id="cfg-qdepth"
+                  type="number"
+                  min={5}
+                  max={200}
+                  value={maxQueueDepth}
+                  onChange={(e) => setMaxQueueDepth(Number(e.target.value) || 50)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="cfg-perchat" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                  Max Pending / Chat
+                </label>
+                <input
+                  id="cfg-perchat"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={maxQueuedPerChat}
+                  onChange={(e) => setMaxQueuedPerChat(Number(e.target.value) || 5)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="cfg-memguard" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                  Memory Guard (%)
+                </label>
+                <input
+                  id="cfg-memguard"
+                  type="number"
+                  min={60}
+                  max={95}
+                  value={memoryGuardThresholdPct}
+                  onChange={(e) => setMemoryGuardThresholdPct(Number(e.target.value) || 85)}
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-[#E2E8F0] pt-4">
+            <div>
+              <p className="text-sm font-medium text-[#0F172A]">
+                Auto-delete raw source media after processing
+              </p>
+              <p className="text-xs text-[#64748B]">
+                Immediately purges uploaded/downloaded audio and video files once subtitles are rendered. Disable only if you want to re-run jobs with different models.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoDeleteSourceMedia}
+              onClick={() => setAutoDeleteSourceMedia((v) => !v)}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                autoDeleteSourceMedia ? 'bg-[#2563EB]' : 'bg-[#CBD5E1]'
+              }`}
+            >
+              <span
+                className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                  autoDeleteSourceMedia ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* 3. Local Whisper Models Cache + Console Protection */}
+      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">Local Whisper ONNX Models</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Quantized multilingual weights cached locally on disk
+              </p>
+            </div>
+            <span className="font-mono text-xs text-[#64748B] tabular-nums">
+              FFmpeg {diagnostics?.ffmpegVersion ?? 'unavailable'} · {diagnostics?.cpuCount ?? 0} cores
+            </span>
+          </div>
+
+          <div className="flex-1 divide-y divide-[#E2E8F0]">
+            {(diagnostics?.models ?? []).map((model) => {
+              const isWorking = model.loading || preloadingModel === model.id;
+              return (
+                <div
+                  key={model.id}
+                  className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#0F172A]">{model.label}</p>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B]">
+                      <span className="font-mono">{model.repoId}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">~{model.approxSizeMb} MB</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={`font-medium ${
+                          model.cached
+                            ? 'text-[#16A34A]'
+                            : isWorking
+                              ? 'text-[#2563EB]'
+                              : 'text-[#64748B]'
+                        }`}
+                      >
+                        {model.cached
+                          ? 'Cached locally'
+                          : isWorking
+                            ? `Downloading (${model.downloadProgress ?? 0}%)`
+                            : 'Downloads on first use'}
+                      </span>
+                    </div>
+                    {isWorking && model.downloadProgress !== null && (
+                      <div className="mt-2 h-1.5 w-56 overflow-hidden rounded-full bg-[#E2E8F0]">
+                        <div
+                          className="h-full bg-[#2563EB] transition-[width] duration-200"
+                          style={{ width: `${model.downloadProgress}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePreloadModel(model.id)}
+                    disabled={isWorking}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40"
+                  >
+                    <DownloadCloud className="h-3.5 w-3.5 text-[#475569]" />
+                    {model.cached ? 'Verify / Warm' : isWorking ? 'Downloading...' : 'Preload'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+          <div className="border-b border-[#E2E8F0] px-5 py-3.5">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[#0F172A]" />
+              <h2 className="text-sm font-semibold text-[#0F172A]">Administrator Console Protection</h2>
+            </div>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              Protect queue controls and subtitle history with a server-verified passcode
+            </p>
+          </div>
+
+          <div className="flex flex-1 flex-col justify-center px-5 py-4">
+            {diagnostics?.passcodeFromEnv ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-[#16A34A]">
+                  Server Environment Protection Active
+                </p>
+                <p className="text-xs text-[#475569]">
+                  Console access is enforced by the{' '}
+                  <span className="font-mono text-[#0F172A]">ADMIN_PASSCODE</span> server secret with per-IP login rate limiting.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label htmlFor="console-passcode" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                    {diagnostics?.passcodeEnabled ? 'Rotate Local Admin Passcode' : 'Enable Local Admin Passcode (Optional)'}
+                  </label>
+                  <input
+                    id="console-passcode"
+                    type="password"
+                    value={newPasscode}
+                    onChange={(e) => setNewPasscode(e.target.value)}
+                    placeholder="Minimum 4 characters (stored salted hash)"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingPasscode || newPasscode.trim().length < 4}
+                    onClick={() => handleSetPasscode(newPasscode)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:opacity-40"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    {diagnostics?.passcodeEnabled ? 'Update Passcode' : 'Enable Lock'}
+                  </button>
+                  {diagnostics?.passcodeEnabled && (
+                    <button
+                      type="button"
+                      disabled={savingPasscode}
+                      onClick={() => handleSetPasscode(null)}
+                      className="whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                    >
+                      Disable Lock
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
