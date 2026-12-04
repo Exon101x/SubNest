@@ -67,6 +67,21 @@ export default function App() {
     }
   }, [highLoadActive, warningDismissed]);
 
+  // Close mobile drawer on Escape key and lock background scrolling while open
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileNavOpen]);
+
   const handleBannerToggleQueue = async () => {
     if (!store.settings || bannerQueueBusy) return;
     setBannerQueueBusy(true);
@@ -103,32 +118,30 @@ export default function App() {
     (j) => j.status === 'completed' || j.status === 'failed' || j.status === 'canceled',
   ).length;
 
+  const getItemCount = (id: NavTab): number | null =>
+    id === 'queue' ? queuedOrActiveCount : id === 'history' ? historyCount : null;
+
   const sidebarContent = (
     <div className="flex h-full flex-col">
-      <div className="flex h-14 items-center justify-between border-b border-[#E2E8F0] px-5 dark:border-[#1E293B]">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-5 dark:border-[#1E293B]">
         <span className="font-display text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap dark:text-[#F8FAFC]">
           SubNest
         </span>
         <button
           type="button"
           onClick={() => setMobileNavOpen(false)}
-          className="flex h-8 w-8 items-center justify-center rounded-md text-[#64748B] hover:bg-[#F1F5F9] lg:hidden dark:text-[#94A3B8] dark:hover:bg-[#1E293B]"
+          className="flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:bg-[#F1F5F9] md:hidden dark:text-[#94A3B8] dark:hover:bg-[#1E293B]"
           aria-label="Close navigation"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Primary navigation">
+      <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Primary navigation">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
-          const count =
-            item.id === 'queue'
-              ? queuedOrActiveCount
-              : item.id === 'history'
-                ? historyCount
-                : null;
+          const count = getItemCount(item.id);
 
           return (
             <button
@@ -138,7 +151,8 @@ export default function App() {
                 setActiveTab(item.id);
                 setMobileNavOpen(false);
               }}
-              className={`flex w-full items-center justify-between gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors whitespace-nowrap ${
+              aria-current={active ? 'page' : undefined}
+              className={`flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors whitespace-nowrap lg:min-h-0 ${
                 active
                   ? 'bg-[#EFF6FF] text-[#1D4ED8] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
                   : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
@@ -164,7 +178,7 @@ export default function App() {
         })}
       </nav>
 
-      <div className="border-t border-[#E2E8F0] px-5 py-3.5 text-xs text-[#64748B] dark:border-[#1E293B] dark:text-[#94A3B8]">
+      <div className="shrink-0 border-t border-[#E2E8F0] px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] text-xs text-[#64748B] dark:border-[#1E293B] dark:text-[#94A3B8]">
         <div className="flex items-center justify-between">
           <span>Stream</span>
           <span
@@ -185,7 +199,7 @@ export default function App() {
           <button
             type="button"
             onClick={store.lockConsole}
-            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+            className="mt-3 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] lg:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
           >
             <Lock className="h-3.5 w-3.5" />
             Lock Console
@@ -196,17 +210,122 @@ export default function App() {
   );
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F1F5F9]">
-      {/* Desktop Sidebar (240px) */}
-      <aside className="hidden w-60 shrink-0 border-r border-[#E2E8F0] bg-[#FFFFFF] lg:block dark:border-[#1E293B] dark:bg-[#0F172A]">
-        <div className="sticky top-0 h-screen">{sidebarContent}</div>
+    <div className="flex min-h-[100dvh] bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F1F5F9]">
+      {/* Tablet Compact Icon Rail (768px – 1023px) with Hover/Focus Tooltips */}
+      <aside
+        aria-label="Tablet navigation rail"
+        className="hidden w-[68px] shrink-0 border-r border-[#E2E8F0] bg-[#FFFFFF] md:block lg:hidden dark:border-[#1E293B] dark:bg-[#0F172A]"
+      >
+        <div className="sticky top-0 flex h-[100dvh] flex-col items-center">
+          <div className="flex h-14 w-full shrink-0 items-center justify-center border-b border-[#E2E8F0] dark:border-[#1E293B]">
+            <span
+              className="font-display text-sm font-bold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]"
+              title="SubNest"
+            >
+              SN
+            </span>
+          </div>
+
+          <nav className="flex flex-1 flex-col items-center gap-1.5 py-4" aria-label="Primary navigation">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              const count = getItemCount(item.id);
+
+              return (
+                <div key={item.id} className="group relative flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    aria-label={item.label}
+                    aria-current={active ? 'page' : undefined}
+                    className={`relative flex h-11 w-11 items-center justify-center rounded-md transition-colors ${
+                      active
+                        ? 'bg-[#EFF6FF] text-[#1D4ED8] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
+                        : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-[18px] w-[18px] shrink-0 ${
+                        active
+                          ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                          : 'text-[#64748B] dark:text-[#94A3B8]'
+                      }`}
+                    />
+                    {count !== null && count > 0 && (
+                      <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded border border-[#E2E8F0] bg-[#FFFFFF] px-1 font-mono text-[10px] font-semibold leading-none text-[#0F172A] tabular-nums dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]">
+                        {count > 99 ? '99+' : count}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Hover & keyboard-focus floating label */}
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none absolute left-[calc(100%+10px)] z-50 whitespace-nowrap rounded-md border border-[#E2E8F0] bg-[#0F172A] px-2.5 py-1.5 text-xs font-medium text-[#F8FAFC] opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 dark:border-[#334155] dark:bg-[#1E293B]"
+                  >
+                    {item.label}
+                    {count !== null && count > 0 ? ` (${count})` : ''}
+                  </span>
+                </div>
+              );
+            })}
+          </nav>
+
+          <div className="flex w-full shrink-0 flex-col items-center gap-2.5 border-t border-[#E2E8F0] py-3.5 dark:border-[#1E293B]">
+            <div className="group relative flex items-center justify-center">
+              <span
+                className={`font-mono text-[10px] font-semibold uppercase tracking-wide ${
+                  store.wsConnected
+                    ? 'text-[#16A34A] dark:text-[#4ADE80]'
+                    : 'text-[#D97706] dark:text-[#FBBF24]'
+                }`}
+              >
+                {store.wsConnected ? 'Live' : 'Wait'}
+              </span>
+              <span
+                role="tooltip"
+                className="pointer-events-none absolute left-[calc(100%+14px)] z-50 whitespace-nowrap rounded-md border border-[#E2E8F0] bg-[#0F172A] px-2.5 py-1.5 text-xs font-medium text-[#F8FAFC] opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 dark:border-[#334155] dark:bg-[#1E293B]"
+              >
+                Stream: {store.wsConnected ? 'Live' : 'Reconnecting'} · Local ONNX
+              </span>
+            </div>
+
+            {store.authStatus?.passcodeRequired && (
+              <div className="group relative flex items-center">
+                <button
+                  type="button"
+                  onClick={store.lockConsole}
+                  aria-label="Lock Console"
+                  className="flex h-10 w-10 items-center justify-center rounded-md border border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] transition-colors hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                >
+                  <Lock className="h-4 w-4" />
+                </button>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none absolute left-[calc(100%+10px)] z-50 whitespace-nowrap rounded-md border border-[#E2E8F0] bg-[#0F172A] px-2.5 py-1.5 text-xs font-medium text-[#F8FAFC] opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 dark:border-[#334155] dark:bg-[#1E293B]"
+                >
+                  Lock Console
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
       </aside>
 
-      {/* Mobile Sidebar Overlay */}
+      {/* Desktop Sidebar (240px, >= 1024px) */}
+      <aside className="hidden w-60 shrink-0 border-r border-[#E2E8F0] bg-[#FFFFFF] lg:block dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="sticky top-0 h-[100dvh]">{sidebarContent}</div>
+      </aside>
+
+      {/* Mobile Slide-Out Hamburger Drawer (< 768px only) */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div className="fixed inset-0 bg-[#0F172A]/30 dark:bg-black/60" onClick={() => setMobileNavOpen(false)} />
-          <aside className="relative z-10 h-full w-64 border-r border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="fixed inset-0 z-40 flex md:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <div
+            className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-[1px] dark:bg-black/65"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 h-full w-[min(84vw,288px)] border-r border-[#E2E8F0] bg-[#FFFFFF] shadow-xl dark:border-[#1E293B] dark:bg-[#0F172A]">
             {sidebarContent}
           </aside>
         </div>
@@ -215,15 +334,15 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar Contract: Contextual Breadcrumb on left, Theme Toggle + Primary CTA on right */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-[#E2E8F0] bg-[#FFFFFF] px-5 lg:px-8 dark:border-[#1E293B] dark:bg-[#0F172A]">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2.5 border-b border-[#E2E8F0] bg-[#FFFFFF] px-3.5 sm:gap-4 sm:px-5 md:px-6 lg:px-8 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-md text-[#475569] hover:bg-[#F1F5F9] lg:hidden dark:text-[#94A3B8] dark:hover:bg-[#1E293B]"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[#475569] hover:bg-[#F1F5F9] md:hidden dark:text-[#94A3B8] dark:hover:bg-[#1E293B]"
               aria-label="Open navigation"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-5 w-5" />
             </button>
             <div className="flex min-w-0 items-center gap-2 text-sm">
               <span className="hidden text-[#64748B] sm:inline whitespace-nowrap dark:text-[#94A3B8]">
@@ -233,20 +352,22 @@ export default function App() {
                 /
               </span>
               <h1 className="truncate font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                {activeNav.breadcrumb}
+                <span className="sm:hidden">{activeNav.label}</span>
+                <span className="hidden sm:inline">{activeNav.breadcrumb}</span>
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <button
               type="button"
               onClick={() => setUploadOpen(true)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+              className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-[#0F172A] px-3 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] sm:h-9 sm:px-3.5 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
               <Upload className="h-3.5 w-3.5" />
-              Upload Media
+              <span className="sm:hidden">Upload</span>
+              <span className="hidden sm:inline">Upload Media</span>
             </button>
           </div>
         </header>
@@ -255,11 +376,11 @@ export default function App() {
         {highLoadActive && !warningDismissed && (
           <div
             role="alert"
-            className="border-b border-[#F59E0B] bg-[#FFFBEB] px-5 py-2.5 text-[#92400E] lg:px-8 dark:border-[#B45309] dark:bg-[#451A03]/50 dark:text-[#FDE68A]"
+            className="border-b border-[#F59E0B] bg-[#FFFBEB] px-3.5 py-2.5 text-[#92400E] sm:px-5 md:px-6 lg:px-8 dark:border-[#B45309] dark:bg-[#451A03]/50 dark:text-[#FDE68A]"
           >
-            <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2.5 text-xs">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706] dark:text-[#FBBF24]" aria-hidden="true" />
+            <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-2.5 2xl:max-w-[1440px]">
+              <div className="flex min-w-0 items-start gap-2 text-xs sm:items-center sm:gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706] sm:mt-0 dark:text-[#FBBF24]" aria-hidden="true" />
                 <p className="leading-snug">
                   <span className="font-semibold text-[#78350F] dark:text-[#FEF3C7]">
                     High System Load Warning:
@@ -276,13 +397,13 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex shrink-0 items-center gap-2">
                 {store.settings && (
                   <button
                     type="button"
                     onClick={handleBannerToggleQueue}
                     disabled={bannerQueueBusy}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#F59E0B] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#78350F] transition-colors hover:bg-[#FEF3C7] disabled:opacity-40 dark:border-[#B45309] dark:bg-[#0F172A] dark:text-[#FDE68A] dark:hover:bg-[#78350F]/40"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#F59E0B] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#78350F] transition-colors hover:bg-[#FEF3C7] disabled:opacity-40 sm:min-h-0 dark:border-[#B45309] dark:bg-[#0F172A] dark:text-[#FDE68A] dark:hover:bg-[#78350F]/40"
                   >
                     {store.settings.queuePaused ? (
                       <>
@@ -300,7 +421,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setWarningDismissed(true)}
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#92400E] transition-colors hover:bg-[#FEF3C7] dark:text-[#FDE68A] dark:hover:bg-[#78350F]/40"
+                  className="flex h-8 w-8 items-center justify-center rounded-md text-[#92400E] transition-colors hover:bg-[#FEF3C7] sm:h-7 sm:w-7 dark:text-[#FDE68A] dark:hover:bg-[#78350F]/40"
                   aria-label="Dismiss load warning"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -310,8 +431,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Viewport Container */}
-        <main className="mx-auto w-full max-w-[1200px] flex-1 px-5 py-6 lg:px-8">
+        {/* Fluid Responsive Viewport Container */}
+        <main className="mx-auto w-full max-w-[1280px] flex-1 px-3.5 py-4 sm:px-5 sm:py-5 md:px-6 md:py-6 lg:px-8 2xl:max-w-[1440px]">
           {store.loading ? (
             <div className="space-y-4">
               <div className="h-24 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]" />
@@ -397,11 +518,11 @@ export default function App() {
         onActionError={(msg) => store.pushToast('error', msg)}
       />
 
-      {/* Toast Stack */}
+      {/* Responsive Toast Stack (safe insets on narrow phones) */}
       {store.toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 flex w-full max-w-sm flex-col gap-2"
+          className="fixed inset-x-3.5 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 flex flex-col gap-2 sm:inset-x-auto sm:bottom-5 sm:right-5 sm:w-full sm:max-w-sm"
         >
           {store.toasts.map((toast) => (
             <div
@@ -414,11 +535,11 @@ export default function App() {
                     : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F1F5F9]'
               }`}
             >
-              <span>{toast.message}</span>
+              <span className="min-w-0 break-words">{toast.message}</span>
               <button
                 type="button"
                 onClick={() => store.dismissToast(toast.id)}
-                className="shrink-0 text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
                 aria-label="Dismiss notification"
               >
                 <X className="h-3.5 w-3.5" />

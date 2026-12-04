@@ -30,17 +30,17 @@ export function PasscodeGate({ onUnlock, theme, onToggleTheme }: PasscodeGatePro
   };
 
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] px-4 py-8 dark:bg-[#0B1120]">
-      <div className="absolute right-5 top-5">
+    <div className="relative flex min-h-[100dvh] flex-col items-center justify-center bg-[#F8FAFC] px-4 py-16 dark:bg-[#0B1120]">
+      <div className="absolute right-4 top-[max(1rem,env(safe-area-inset-top))] sm:right-5 sm:top-5">
         <ThemeToggle theme={theme} onToggle={onToggleTheme} showLabel />
       </div>
 
-      <div className="w-full max-w-sm rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-6 dark:border-[#1E293B] dark:bg-[#0F172A]">
+      <div className="w-full max-w-sm rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 sm:p-6 dark:border-[#1E293B] dark:bg-[#0F172A]">
         <div className="mb-4 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]">
             <Lock className="h-4 w-4" />
           </div>
-          <div>
+          <div className="min-w-0">
             <h1 className="text-base font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
               SubNest Admin Console
             </h1>
@@ -65,7 +65,7 @@ export function PasscodeGate({ onUnlock, theme, onToggleTheme }: PasscodeGatePro
               value={passcode}
               onChange={(e) => setPasscode(e.target.value)}
               placeholder="Enter passcode"
-              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+              className="min-h-[44px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
             />
           </div>
 
@@ -74,7 +74,7 @@ export function PasscodeGate({ onUnlock, theme, onToggleTheme }: PasscodeGatePro
           <button
             type="submit"
             disabled={submitting || !passcode.trim()}
-            className="w-full rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:opacity-40 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+            className="min-h-[44px] w-full rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:opacity-40 sm:min-h-0 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
           >
             {submitting ? 'Verifying...' : 'Unlock Console'}
           </button>

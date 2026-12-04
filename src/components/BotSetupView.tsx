@@ -377,8 +377,8 @@ export function BotSetupView({
           </div>
 
           {/* Connection Diagnostics Strip */}
-          <div className="grid grid-cols-2 divide-y divide-[#E2E8F0] border-b border-[#E2E8F0] sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-[#1E293B] dark:border-[#1E293B]">
-            <div className="px-5 py-3.5">
+          <div className="grid grid-cols-2 border-b border-[#E2E8F0] sm:grid-cols-4 dark:border-[#1E293B]">
+            <div className="border-b border-r border-[#E2E8F0] px-4 py-3.5 sm:border-b-0 sm:px-5 dark:border-[#1E293B]">
               <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
                 Server Secret
               </p>
@@ -392,7 +392,7 @@ export function BotSetupView({
                 {botStatus?.tokenConfigured ? 'Detected' : 'Not set'}
               </p>
             </div>
-            <div className="px-5 py-3.5">
+            <div className="border-b border-[#E2E8F0] px-4 py-3.5 sm:border-b-0 sm:border-r sm:px-5 dark:border-[#1E293B]">
               <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
                 Polling State
               </p>
@@ -400,7 +400,7 @@ export function BotSetupView({
                 {botStatus?.running ? 'Active' : 'Stopped'}
               </p>
             </div>
-            <div className="px-5 py-3.5">
+            <div className="border-r border-[#E2E8F0] px-4 py-3.5 sm:px-5 dark:border-[#1E293B]">
               <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
                 Bot Handle
               </p>
@@ -408,7 +408,7 @@ export function BotSetupView({
                 {botStatus?.username ? `@${botStatus.username}` : '—'}
               </p>
             </div>
-            <div className="px-5 py-3.5">
+            <div className="px-4 py-3.5 sm:px-5">
               <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
                 Last Heartbeat
               </p>
@@ -1004,8 +1004,8 @@ export function BotSetupView({
                         </>
                       )}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      <span className="font-mono">{model.repoId}</span>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                      <span className="break-all font-mono">{model.repoId}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono uppercase tabular-nums">{model.dtype}</span>
                       <span aria-hidden="true">·</span>

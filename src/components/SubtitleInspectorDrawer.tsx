@@ -211,9 +211,9 @@ export function SubtitleInspectorDrawer({
       aria-labelledby="inspector-title"
     >
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 flex h-full w-full max-w-2xl flex-col border-l border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+      <div className="relative z-10 flex h-[100dvh] w-full flex-col bg-[#FFFFFF] sm:max-w-2xl sm:border-l sm:border-[#E2E8F0] dark:bg-[#0F172A] sm:dark:border-[#1E293B]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] px-6 py-4 dark:border-[#1E293B]">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3.5 sm:gap-4 sm:px-6 sm:py-4 dark:border-[#1E293B]">
           <div className="min-w-0">
             <h2
               id="inspector-title"
@@ -284,7 +284,7 @@ export function SubtitleInspectorDrawer({
 
             {/* Download Bar */}
             {job.outputs.length > 0 && (
-              <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-6 py-3 dark:border-[#1E293B] dark:bg-[#0B1120]">
+              <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 sm:px-6 dark:border-[#1E293B] dark:bg-[#0B1120]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[#475569] dark:text-[#CBD5E1]">
                     Generated Outputs ({job.outputs.length})
@@ -312,9 +312,9 @@ export function SubtitleInspectorDrawer({
             {/* Restyle & Re-render Collapsible Panel (Completed Jobs) */}
             {job.status === 'completed' && (
               <div className="border-b border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
-                <div className="flex items-center justify-between gap-3 px-6 py-2.5">
-                  <div className="flex items-center gap-2 text-xs text-[#475569] dark:text-[#CBD5E1]">
-                    <Palette className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
+                  <div className="flex min-w-0 items-center gap-2 text-xs text-[#475569] dark:text-[#CBD5E1]">
+                    <Palette className="h-3.5 w-3.5 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
                     <span>
                       Restyle ASS, VTT &amp; burned-in MP4 without re-running Whisper
                     </span>
@@ -322,7 +322,7 @@ export function SubtitleInspectorDrawer({
                   <button
                     type="button"
                     onClick={() => setRestyleOpen((v) => !v)}
-                    className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-[34px] whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-0 ${
                       restyleOpen
                         ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
                         : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]'
@@ -333,7 +333,7 @@ export function SubtitleInspectorDrawer({
                 </div>
 
                 {restyleOpen && (
-                  <div className="space-y-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-4 dark:border-[#1E293B] dark:bg-[#0B1120]">
+                  <div className="space-y-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-4 sm:px-6 dark:border-[#1E293B] dark:bg-[#0B1120]">
                     <SubtitlePreviewCanvas
                       style={styleDraft}
                       sampleText={
@@ -504,14 +504,14 @@ export function SubtitleInspectorDrawer({
             )}
 
             {/* Preview Tabs & Copy */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-6 py-3 dark:border-[#1E293B]">
-              <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
+            <div className="flex flex-col gap-2.5 border-b border-[#E2E8F0] px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:px-6 dark:border-[#1E293B]">
+              <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
                 {(['cues', 'srt', 'vtt', 'ass', 'txt', 'json'] as InspectorTab[]).map((t) => (
                   <button
                     key={t}
                     type="button"
                     onClick={() => setTab(t)}
-                    className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-[34px] shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-0 ${
                       tab === t
                         ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                         : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
@@ -526,7 +526,7 @@ export function SubtitleInspectorDrawer({
                 type="button"
                 onClick={handleCopy}
                 disabled={segments.length === 0}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                className="inline-flex min-h-[36px] items-center justify-center gap-1.5 self-start whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 sm:min-h-0 sm:self-auto dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
               >
                 {copied ? (
                   <>
@@ -543,7 +543,7 @@ export function SubtitleInspectorDrawer({
             </div>
 
             {/* Content Area */}
-            <div className="flex-1 overflow-y-auto px-6 py-4">
+            <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
               {tab === 'cues' ? (
                 <div>
                   <div className="relative mb-3">
@@ -553,7 +553,7 @@ export function SubtitleInspectorDrawer({
                       value={cueQuery}
                       onChange={(e) => setCueQuery(e.target.value)}
                       placeholder="Filter transcript cues..."
-                      className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+                      className="min-h-[40px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
                     />
                   </div>
 
@@ -568,12 +568,12 @@ export function SubtitleInspectorDrawer({
                       {filteredSegments.map((seg) => (
                         <div
                           key={seg.index}
-                          className="grid grid-cols-[148px_1fr] items-baseline gap-4 px-3.5 py-2.5 text-xs hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
+                          className="flex flex-col gap-1 px-3.5 py-2.5 text-xs hover:bg-[#F8FAFC] sm:grid sm:grid-cols-[148px_1fr] sm:items-baseline sm:gap-4 dark:hover:bg-[#1E293B]/40"
                         >
                           <span className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
                             {formatCueTimestamp(seg.start)} → {formatCueTimestamp(seg.end)}
                           </span>
-                          <span className="leading-relaxed text-[#0F172A] dark:text-[#F1F5F9]">
+                          <span className="break-words leading-relaxed text-[#0F172A] dark:text-[#F1F5F9]">
                             {seg.text}
                           </span>
                         </div>
@@ -589,21 +589,21 @@ export function SubtitleInspectorDrawer({
             </div>
 
             {/* Footer Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-3.5 dark:border-[#1E293B] dark:bg-[#0B1120]">
+            <div className="flex shrink-0 flex-col gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6 dark:border-[#1E293B] dark:bg-[#0B1120]">
               <div className="text-xs text-[#64748B] dark:text-[#94A3B8]">
                 {job.sourceDeleted
                   ? 'Raw source media purged after processing'
                   : 'Source media preserved on local disk'}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {!job.sourceDeleted && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-1 items-center gap-1.5 sm:flex-initial">
                     <select
                       aria-label="Re-run model"
                       value={rerunModel}
                       onChange={(e) => setRerunModel(e.target.value as WhisperModelId)}
-                      className="rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                      className="min-h-[38px] flex-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:min-h-0 sm:flex-initial dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                     >
                       {getAllModelDefinitions(customModels).map((m) => (
                         <option key={m.id} value={m.id}>
@@ -615,7 +615,7 @@ export function SubtitleInspectorDrawer({
                       type="button"
                       onClick={() => handleRetry(rerunModel)}
                       disabled={busy}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       Re-run
@@ -627,7 +627,7 @@ export function SubtitleInspectorDrawer({
                   type="button"
                   onClick={handleDelete}
                   disabled={busy}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 sm:min-h-0 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete

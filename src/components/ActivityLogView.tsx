@@ -29,8 +29,8 @@ export function ActivityLogView({ logs, onInspectJob }: ActivityLogViewProps) {
 
   return (
     <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
-        <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
+      <div className="flex flex-col gap-3 border-b border-[#E2E8F0] px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5 dark:border-[#1E293B]">
+        <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
           {(
             [
               ['all', 'All'],
@@ -45,7 +45,7 @@ export function ActivityLogView({ logs, onInspectJob }: ActivityLogViewProps) {
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+              className={`min-h-[34px] shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-0 ${
                 filter === key
                   ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                   : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
@@ -56,20 +56,20 @@ export function ActivityLogView({ logs, onInspectJob }: ActivityLogViewProps) {
           ))}
         </div>
 
-        <div className="relative w-64">
+        <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8]" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter log entries..."
-            className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+            className="min-h-[40px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
           />
         </div>
       </div>
 
       {filtered.length === 0 ? (
-        <div className="px-6 py-12 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
+        <div className="px-4 py-12 text-center text-xs text-[#64748B] sm:px-6 dark:text-[#94A3B8]">
           No activity log entries match the current filter.
         </div>
       ) : (
@@ -88,15 +88,20 @@ export function ActivityLogView({ logs, onInspectJob }: ActivityLogViewProps) {
             return (
               <div
                 key={entry.id}
-                className="grid grid-cols-[80px_76px_1fr] items-baseline gap-3 px-5 py-2.5 transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
+                className="flex flex-col gap-1 px-4 py-2.5 transition-colors hover:bg-[#F8FAFC] sm:grid sm:grid-cols-[80px_76px_1fr] sm:items-baseline sm:gap-3 sm:px-5 dark:hover:bg-[#1E293B]/40"
               >
-                <span className="text-[#64748B] tabular-nums dark:text-[#94A3B8]">
-                  {formatClockTime(entry.timestamp)}
-                </span>
-                <span className={`font-medium ${levelColor}`}>
-                  {categoryLabel}
-                </span>
-                <div className="min-w-0 font-sans text-[#0F172A] dark:text-[#F1F5F9]">
+                <div className="flex items-center gap-2 sm:contents">
+                  <span className="text-[11px] text-[#64748B] tabular-nums sm:text-xs dark:text-[#94A3B8]">
+                    {formatClockTime(entry.timestamp)}
+                  </span>
+                  <span className="text-[#CBD5E1] sm:hidden dark:text-[#334155]" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className={`font-medium ${levelColor}`}>
+                    {categoryLabel}
+                  </span>
+                </div>
+                <div className="min-w-0 break-words font-sans text-[#0F172A] dark:text-[#F1F5F9]">
                   <span>{entry.message}</span>
                   {entry.jobId && (
                     <button

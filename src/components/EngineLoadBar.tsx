@@ -39,7 +39,7 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
     >
       {/* CPU Load */}
       <div
-        className={`px-5 py-3.5 transition-colors ${
+        className={`px-4 py-3.5 sm:px-5 transition-colors ${
           cpuWarning ? 'bg-[#FFFBEB] dark:bg-[#451A03]/40' : ''
         }`}
       >
@@ -76,7 +76,7 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
 
       {/* Host & Process Memory */}
       <div
-        className={`border-t border-[#E2E8F0] px-5 py-3.5 transition-colors sm:border-l sm:border-t-0 lg:border-l dark:border-[#1E293B] ${
+        className={`border-t border-[#E2E8F0] px-4 py-3.5 sm:px-5 transition-colors sm:border-l sm:border-t-0 lg:border-l dark:border-[#1E293B] ${
           memWarning ? 'bg-[#FFFBEB] dark:bg-[#451A03]/40' : ''
         }`}
       >
@@ -112,7 +112,7 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
       </div>
 
       {/* Stage Pipelines */}
-      <div className="border-t border-[#E2E8F0] px-5 py-3.5 lg:border-t-0 dark:border-[#1E293B]">
+      <div className="border-t border-[#E2E8F0] px-4 py-3.5 sm:px-5 lg:border-t-0 dark:border-[#1E293B]">
         <span className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
           Pipeline Stages
         </span>
@@ -166,7 +166,7 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
       </div>
 
       {/* Memory Guard */}
-      <div className="border-t border-[#E2E8F0] px-5 py-3.5 sm:border-l lg:border-t-0 dark:border-[#1E293B]">
+      <div className="border-t border-[#E2E8F0] px-4 py-3.5 sm:px-5 sm:border-l lg:border-t-0 dark:border-[#1E293B]">
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
             Memory Guard

@@ -2,7 +2,8 @@
 
 Run **SubNest** reliably on **Linux (x64 / ARM64)**, **macOS (Intel / Apple Silicon)**, **Windows 10/11**, **WSL2**, **Docker / Docker Compose**, or production Linux servers with HTTPS and WebSocket (`/ws`) streaming.
 
-> Just want to test SubNest in your browser for free without installing anything? [**Read the Google Colab & Kaggle Cloud Guide →**](./CLOUD_NOTEBOOKS.md)
+> First time setting up a brand-new PC, Mac, or Linux machine? [**Follow the Complete Setup Guide From Scratch →**](./SETUP_FROM_SCRATCH.md)  
+> Or test free in your browser without installing anything: [**Google Colab & Kaggle Cloud Guide →**](./CLOUD_NOTEBOOKS.md)
 
 ---
 

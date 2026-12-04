@@ -10,6 +10,7 @@ Run multilingual Whisper transcription, custom-styled subtitle generation, and b
 
 [![Open in Google Colab](https://img.shields.io/badge/Try_Free-Google_Colab-F9AB00?style=for-the-badge&logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/Exon101x/subnest/blob/main/notebooks/SubNest_Google_Colab.ipynb)
 [![Run on Kaggle](https://img.shields.io/badge/Try_Free-Kaggle_Notebook-20BEFF?style=for-the-badge&logo=kaggle&logoColor=white)](./docs/CLOUD_NOTEBOOKS.md)
+[![Setup From Scratch](https://img.shields.io/badge/Setup-From_Scratch-15803D?style=for-the-badge&logo=bookstack&logoColor=white)](./docs/SETUP_FROM_SCRATCH.md)
 [![Docker Ready](https://img.shields.io/badge/Run_Anywhere-Docker_Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](./docs/DEPLOYMENT.md)
 [![Chat on Telegram](https://img.shields.io/badge/Telegram-@Exon101x-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/Exon101x)
 [![Follow on GitHub](https://img.shields.io/badge/GitHub-Exon101x-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Exon101x)
@@ -24,7 +25,7 @@ Run multilingual Whisper transcription, custom-styled subtitle generation, and b
 
 <br />
 
-[Try on Colab / Kaggle](#try-free-in-the-cloud-colab--kaggle) · [Run on Any Machine](#run-on-any-machine) · [Features](#key-features) · [Whisper Models](#built-in-whisper-onnx-models) · [Telegram Bot](#telegram-bot-commands) · [Documentation](#documentation) · [Credits](#credits)
+[Screenshots](#screenshots) · [Try on Colab / Kaggle](#try-free-in-the-cloud-colab--kaggle) · [Run on Any Machine](#run-on-any-machine) · [Features](#key-features) · [Whisper Models](#built-in-whisper-onnx-models) · [Telegram Bot](#telegram-bot-commands) · [Documentation](#documentation)
 
 </div>
 
@@ -36,10 +37,33 @@ Run multilingual Whisper transcription, custom-styled subtitle generation, and b
 
 ---
 
+## Screenshots
+
+### Multi-Device Auto-Fit (Mobile · Tablet · Desktop PC)
+
+SubNest automatically adapts across smartphones (`< 768px` with hamburger slide-out drawer & stacked cards), tablets (`768px–1023px` with a compact `68px` icon rail & hover labels), and desktop / widescreen PCs (`1024px+` with the full `240px` sidebar):
+
+| Mobile (`< 768px` · Hamburger Drawer) | Tablet (`768px–1023px` · Compact Icon Rail) | Desktop PC (`1024px+` · Full Sidebar) |
+| :---: | :---: | :---: |
+| <img src="./docs/screenshots/device-mobile.jpg" alt="SubNest Mobile Phone View" width="210" /> | <img src="./docs/screenshots/device-tablet.jpg" alt="SubNest Tablet View with Compact Icon Rail" width="320" /> | <img src="./docs/screenshots/device-desktop.jpg" alt="SubNest Desktop PC View" width="380" /> |
+
+### Console Views & Telegram Bot
+
+| Admin Console · Queue & Monitor (Light Mode) | Bot Setup & Live Telegram Preview (Dark Mode) |
+| :---: | :---: |
+| ![SubNest Admin Console Light Mode](./docs/screenshots/console-light.jpg) | ![SubNest Bot Setup Dark Mode](./docs/screenshots/console-dark-bot.jpg) |
+
+| Subtitle Style Studio (16:9 Live Preview) | Telegram Bot Interactive Cards |
+| :---: | :---: |
+| ![SubNest Subtitle Style Studio](./docs/screenshots/style-studio.jpg) | ![SubNest Telegram Bot Cards](./docs/screenshots/telegram-bot-cards.jpg) |
+
+---
+
 ## Documentation
 
 | Guide | What You'll Learn | Link |
 | :--- | :--- | :---: |
+| **Complete Setup From Scratch** | Zero-to-running step-by-step walkthrough for fresh Windows, macOS, Linux, Docker, and cloud setups (with BotFather & troubleshooting). | [**Start Here →**](./docs/SETUP_FROM_SCRATCH.md) |
 | **Cloud Notebooks (Colab & Kaggle)** | Launch SubNest for free in Google Colab or Kaggle with Cloudflare Quick Tunnel, Secrets, Drive caching, and headless smoke tests. | [**Open Guide →**](./docs/CLOUD_NOTEBOOKS.md) |
 | **Self-Hosting & Any-Machine Setup** | Linux, macOS, Windows PowerShell, WSL2, Raspberry Pi/ARM64, Docker Compose, Cloudflare Tunnel, `systemd`, and Nginx/Caddy `/ws` proxying. | [**Open Guide →**](./docs/DEPLOYMENT.md) |
 | **Whisper Models** | Standard & high-scale models (`Small`, `Medium`, `Large v3 Turbo`), custom Hugging Face ONNX repos, quantization (`q8`/`q4`/`fp32`), and RAM tuning. | [**Open Guide →**](./docs/WHISPER_MODELS.md) |

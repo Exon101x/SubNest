@@ -114,15 +114,15 @@ export function JobHistoryView({
   return (
     <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
+      <div className="flex flex-col gap-3 border-b border-[#E2E8F0] px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between dark:border-[#1E293B]">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+          <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
             {(['all', 'completed', 'failed', 'canceled'] as HistoryFilter[]).map((key) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`min-h-[34px] shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-0 ${
                   filter === key
                     ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                     : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
@@ -136,14 +136,14 @@ export function JobHistoryView({
             ))}
           </div>
 
-          <div className="relative w-60">
+          <div className="relative w-full sm:w-60">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8]" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search filename, sender, model..."
-              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+              className="min-h-[40px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
             />
           </div>
         </div>
@@ -152,16 +152,16 @@ export function JobHistoryView({
           type="button"
           onClick={handleClearAll}
           disabled={historicalJobs.length === 0 || clearing}
-          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
+          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 self-start whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40 sm:min-h-0 lg:self-auto dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
         >
           <Trash2 className="h-3.5 w-3.5" />
           Clear History
         </button>
       </div>
 
-      {/* Table or Empty State */}
+      {/* Cards (Mobile), Table (Tablet/Desktop), or Empty State */}
       {filtered.length === 0 ? (
-        <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+        <div className="flex flex-col items-center justify-center px-4 py-14 text-center sm:px-6">
           <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
             {historicalJobs.length === 0 ? 'No transcription history yet' : 'No matching jobs'}
           </p>
@@ -174,7 +174,7 @@ export function JobHistoryView({
             <button
               type="button"
               onClick={onOpenUpload}
-              className="mt-4 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+              className="mt-4 inline-flex min-h-[42px] items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] sm:min-h-0 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
               <Upload className="h-3.5 w-3.5" />
               Upload Media
@@ -182,107 +182,191 @@ export function JobHistoryView({
           )}
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] dark:border-[#1E293B] dark:bg-[#1E293B]/60 dark:text-[#94A3B8]">
-                <th className="px-5 py-2.5 font-medium">Media File</th>
-                <th className="px-4 py-2.5 font-medium">Status</th>
-                <th className="px-4 py-2.5 font-medium">Source</th>
-                <th className="px-4 py-2.5 font-medium">Model</th>
-                <th className="px-4 py-2.5 text-right font-medium">Duration</th>
-                <th className="px-4 py-2.5 text-right font-medium">Cues</th>
-                <th className="px-4 py-2.5 text-right font-medium">Finished</th>
-                <th className="px-5 py-2.5 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
-              {filtered.map((job) => (
-                <tr
-                  key={job.id}
-                  className="transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
-                >
-                  <td className="max-w-[260px] px-5 py-2.5">
+        <>
+          {/* Mobile Stacked Job Cards (< 768px) */}
+          <div className="divide-y divide-[#E2E8F0] md:hidden dark:divide-[#1E293B]">
+            {filtered.map((job) => (
+              <div key={job.id} className="space-y-2.5 px-4 py-3.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onInspectJob(job.id)}
+                    className="min-w-0 flex-1 truncate text-left text-sm font-medium text-[#0F172A] transition-colors hover:text-[#2563EB] dark:text-[#F8FAFC] dark:hover:text-[#60A5FA]"
+                  >
+                    {job.fileName}
+                  </button>
+                  <span className={`shrink-0 font-medium ${statusTextColor(job.status)}`}>
+                    {statusLabel(job.status)}
+                  </span>
+                </div>
+
+                {job.errorMessage && (
+                  <p className="break-words text-[11px] text-[#DC2626] dark:text-[#F87171]">
+                    {job.errorMessage}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  <span>{job.source === 'telegram' ? job.senderName : 'Local Upload'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[#334155] dark:text-[#CBD5E1]">{job.model}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{formatDuration(job.durationSec)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{job.segmentCount} cues</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{formatBytes(job.fileSizeBytes)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{formatRelativeTime(job.completedAt ?? job.createdAt)}</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onInspectJob(job.id)}
+                    className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
+                  >
+                    <Eye className="h-3.5 w-3.5 text-[#475569] dark:text-[#94A3B8]" />
+                    Inspect
+                  </button>
+                  {job.outputs.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => onInspectJob(job.id)}
-                      className="block max-w-full truncate text-left font-medium text-[#0F172A] transition-colors hover:text-[#2563EB] dark:text-[#F8FAFC] dark:hover:text-[#60A5FA]"
+                      onClick={() => handleQuickDownloadSrt(job)}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
                     >
-                      {job.fileName}
+                      <Download className="h-3.5 w-3.5" />
+                      SRT
                     </button>
-                    <p className="mt-0.5 truncate text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                      {formatBytes(job.fileSizeBytes)}
-                      {job.errorMessage ? ` · ${job.errorMessage}` : ''}
-                    </p>
-                  </td>
-                  <td
-                    className={`whitespace-nowrap px-4 py-2.5 font-medium ${statusTextColor(job.status)}`}
+                  )}
+                  {!job.sourceDeleted && job.status !== 'completed' && (
+                    <button
+                      type="button"
+                      onClick={() => handleRetry(job)}
+                      disabled={busyId === job.id}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Retry
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(job)}
+                    disabled={busyId === job.id}
+                    className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] text-[#64748B] transition-colors hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-40 dark:border-[#334155] dark:text-[#94A3B8] dark:hover:border-[#7F1D1D] dark:hover:bg-[#450A0A] dark:hover:text-[#F87171]"
+                    aria-label={`Delete ${job.fileName}`}
                   >
-                    {statusLabel(job.status)}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-[#475569] dark:text-[#CBD5E1]">
-                    {job.source === 'telegram' ? job.senderName : 'Local Upload'}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#475569] dark:text-[#CBD5E1]">
-                    {job.model}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#475569] tabular-nums dark:text-[#CBD5E1]">
-                    {formatDuration(job.durationSec)}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#475569] tabular-nums dark:text-[#CBD5E1]">
-                    {job.segmentCount}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right text-[#64748B] dark:text-[#94A3B8]">
-                    {formatRelativeTime(job.completedAt ?? job.createdAt)}
-                  </td>
-                  <td className="whitespace-nowrap px-5 py-2.5 text-right">
-                    <div className="inline-flex items-center gap-1.5">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Tablet & Desktop Dense Table (>= 768px) */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] dark:border-[#1E293B] dark:bg-[#1E293B]/60 dark:text-[#94A3B8]">
+                  <th className="px-5 py-2.5 font-medium">Media File</th>
+                  <th className="px-4 py-2.5 font-medium">Status</th>
+                  <th className="px-4 py-2.5 font-medium">Source</th>
+                  <th className="px-4 py-2.5 font-medium">Model</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Duration</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Cues</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Finished</th>
+                  <th className="px-5 py-2.5 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
+                {filtered.map((job) => (
+                  <tr
+                    key={job.id}
+                    className="transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
+                  >
+                    <td className="max-w-[260px] px-5 py-2.5">
                       <button
                         type="button"
                         onClick={() => onInspectJob(job.id)}
-                        className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
+                        className="block max-w-full truncate text-left font-medium text-[#0F172A] transition-colors hover:text-[#2563EB] dark:text-[#F8FAFC] dark:hover:text-[#60A5FA]"
                       >
-                        <Eye className="h-3 w-3 text-[#475569] dark:text-[#94A3B8]" />
-                        Inspect
+                        {job.fileName}
                       </button>
-                      {job.outputs.length > 0 && (
+                      <p className="mt-0.5 truncate text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        {formatBytes(job.fileSizeBytes)}
+                        {job.errorMessage ? ` · ${job.errorMessage}` : ''}
+                      </p>
+                    </td>
+                    <td
+                      className={`whitespace-nowrap px-4 py-2.5 font-medium ${statusTextColor(job.status)}`}
+                    >
+                      {statusLabel(job.status)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-[#475569] dark:text-[#CBD5E1]">
+                      {job.source === 'telegram' ? job.senderName : 'Local Upload'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#475569] dark:text-[#CBD5E1]">
+                      {job.model}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#475569] tabular-nums dark:text-[#CBD5E1]">
+                      {formatDuration(job.durationSec)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#475569] tabular-nums dark:text-[#CBD5E1]">
+                      {job.segmentCount}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right text-[#64748B] dark:text-[#94A3B8]">
+                      {formatRelativeTime(job.completedAt ?? job.createdAt)}
+                    </td>
+                    <td className="whitespace-nowrap px-5 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleQuickDownloadSrt(job)}
-                          className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
-                          title="Download SRT"
+                          onClick={() => onInspectJob(job.id)}
+                          className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                         >
-                          <Download className="h-3 w-3" />
-                          SRT
+                          <Eye className="h-3 w-3 text-[#475569] dark:text-[#94A3B8]" />
+                          Inspect
                         </button>
-                      )}
-                      {!job.sourceDeleted && job.status !== 'completed' && (
+                        {job.outputs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickDownloadSrt(job)}
+                            className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                            title="Download SRT"
+                          >
+                            <Download className="h-3 w-3" />
+                            SRT
+                          </button>
+                        )}
+                        {!job.sourceDeleted && job.status !== 'completed' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetry(job)}
+                            disabled={busyId === job.id}
+                            className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Retry
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleRetry(job)}
+                          onClick={() => handleDelete(job)}
                           disabled={busyId === job.id}
-                          className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                          className="rounded border border-transparent px-1.5 py-1 text-[#64748B] transition-colors hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-40 dark:text-[#94A3B8] dark:hover:border-[#7F1D1D] dark:hover:bg-[#450A0A] dark:hover:text-[#F87171]"
+                          aria-label={`Delete ${job.fileName}`}
                         >
-                          <RotateCcw className="h-3 w-3" />
-                          Retry
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(job)}
-                        disabled={busyId === job.id}
-                        className="rounded border border-transparent px-1.5 py-1 text-[#64748B] transition-colors hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-40 dark:text-[#94A3B8] dark:hover:border-[#7F1D1D] dark:hover:bg-[#450A0A] dark:hover:text-[#F87171]"
-                        aria-label={`Delete ${job.fileName}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </section>
   );

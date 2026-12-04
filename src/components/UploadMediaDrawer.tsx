@@ -184,9 +184,9 @@ export function UploadMediaDrawer({
       aria-labelledby="upload-drawer-title"
     >
       <div className="fixed inset-0" onClick={uploading ? undefined : onClose} />
-      <div className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-6 py-4 dark:border-[#1E293B]">
-          <div>
+      <div className="relative z-10 flex h-[100dvh] w-full flex-col bg-[#FFFFFF] sm:max-w-lg sm:border-l sm:border-[#E2E8F0] dark:bg-[#0F172A] sm:dark:border-[#1E293B]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#E2E8F0] px-4 py-3.5 sm:px-6 sm:py-4 dark:border-[#1E293B]">
+          <div className="min-w-0">
             <h2
               id="upload-drawer-title"
               className="text-base font-semibold text-[#0F172A] dark:text-[#F8FAFC]"
@@ -201,20 +201,21 @@ export function UploadMediaDrawer({
             type="button"
             onClick={onClose}
             disabled={uploading}
-            className="flex h-9 w-9 items-center justify-center rounded-md text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:opacity-40 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:opacity-40 sm:h-9 sm:w-9 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
             aria-label="Close drawer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-y-auto px-6 py-5">
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {/* Source mode switch */}
           <div className="mb-5 flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
             <button
               type="button"
               onClick={() => setMode('file')}
-              className={`flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`min-h-[38px] flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
                 mode === 'file'
                   ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                   : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
@@ -225,7 +226,7 @@ export function UploadMediaDrawer({
             <button
               type="button"
               onClick={() => setMode('record')}
-              className={`flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`min-h-[38px] flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
                 mode === 'record'
                   ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                   : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
@@ -479,19 +480,21 @@ export function UploadMediaDrawer({
             </div>
           )}
 
-          <div className="mt-auto flex items-center justify-end gap-3 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+          </div>
+
+          <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-6 dark:border-[#1E293B] dark:bg-[#0B1120]">
             <button
               type="button"
               onClick={onClose}
               disabled={uploading}
-              className="whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+              className="min-h-[42px] whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={!selectedFile || uploading || recording}
-              className="whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+              className="min-h-[42px] flex-1 whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 sm:flex-initial dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
               {uploading ? 'Uploading...' : 'Start Local Transcription'}
             </button>

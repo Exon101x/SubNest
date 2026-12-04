@@ -81,8 +81,8 @@ export function AppFooter({ variant = 'workspace' }: AppFooterProps) {
   }
 
   return (
-    <footer className="border-t border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5 lg:px-8 dark:border-[#1E293B] dark:bg-[#0F172A]">
-      <div className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
+    <footer className="border-t border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-5 md:px-6 lg:px-8 dark:border-[#1E293B] dark:bg-[#0F172A]">
+      <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-[#64748B] 2xl:max-w-[1440px] dark:text-[#94A3B8]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="font-display font-semibold text-[#0F172A] whitespace-nowrap dark:text-[#F8FAFC]">
             SubNest

@@ -8,6 +8,8 @@ SubNest combines a full typography & placement designer with a resilient streami
 
 Open the **Subtitle Style** tab to configure the server-wide default design with a live 16:9 preview canvas.
 
+![SubNest Subtitle Style Studio](./screenshots/style-studio.jpg)
+
 ### Built-In Style Presets
 
 | Preset | Font | Size | Color / Backdrop | Placement | Ideal Use |

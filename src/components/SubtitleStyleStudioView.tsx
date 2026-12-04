@@ -148,8 +148,8 @@ export function SubtitleStyleStudioView({
   return (
     <div className="space-y-6">
       {/* Studio Action Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-        <div>
+      <div className="flex flex-col justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:px-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-2.5">
             <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
               Default Subtitle Design &amp; Engine Studio
@@ -166,13 +166,13 @@ export function SubtitleStyleStudioView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {isDirty && (
             <button
               type="button"
               onClick={() => setDraft(savedStyle)}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Reset
@@ -182,7 +182,7 @@ export function SubtitleStyleStudioView({
             type="button"
             onClick={handleSave}
             disabled={saving || !isDirty}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 sm:flex-initial ${
               isDirty
                 ? 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
                 : 'bg-[#0F172A] text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]'
@@ -257,7 +257,7 @@ export function SubtitleStyleStudioView({
         {/* Right Controls Column */}
         <div className="space-y-5">
           {/* 1. One-Tap Style Presets */}
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 sm:p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
               One-Tap Style Presets
             </h3>
@@ -303,7 +303,7 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 2. Typography */}
-          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 sm:p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
               Typography
             </h3>
@@ -322,7 +322,7 @@ export function SubtitleStyleStudioView({
                   onChange={(e) =>
                     patchDraft({ fontFamily: e.target.value as SubtitleFontFamily })
                   }
-                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                  className="min-h-[40px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                 >
                   {SUBTITLE_FONTS.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -371,7 +371,7 @@ export function SubtitleStyleStudioView({
                     type="button"
                     aria-pressed={on}
                     onClick={() => patchDraft({ [key]: !on })}
-                    className={`whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`min-h-[38px] whitespace-nowrap rounded-md border px-3.5 py-1.5 text-xs font-medium transition-colors sm:min-h-0 sm:px-3 ${
                       on
                         ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
                         : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
@@ -385,7 +385,7 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 3. Colors, Outline & Background Box */}
-          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 sm:p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
                 Color &amp; Backdrop
@@ -438,7 +438,7 @@ export function SubtitleStyleStudioView({
                   type="color"
                   value={draft.textColor}
                   onChange={(e) => patchDraft({ textColor: e.target.value.toUpperCase() })}
-                  className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 dark:border-[#334155] dark:bg-[#1E293B]"
+                  className="h-9 w-11 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 sm:h-8 sm:w-10 dark:border-[#334155] dark:bg-[#1E293B]"
                 />
                 {TEXT_SWATCHES.map((hex) => (
                   <button
@@ -446,7 +446,7 @@ export function SubtitleStyleStudioView({
                     type="button"
                     onClick={() => patchDraft({ textColor: hex })}
                     aria-label={`Set text color ${hex}`}
-                    className={`h-7 w-7 rounded border transition-transform ${
+                    className={`h-9 w-9 rounded border transition-transform sm:h-7 sm:w-7 ${
                       draft.textColor === hex
                         ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30 dark:border-[#60A5FA]'
                         : 'border-[#CBD5E1] dark:border-[#475569]'
@@ -477,7 +477,7 @@ export function SubtitleStyleStudioView({
                       type="color"
                       value={draft.outlineColor}
                       onChange={(e) => patchDraft({ outlineColor: e.target.value.toUpperCase() })}
-                      className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 dark:border-[#334155] dark:bg-[#1E293B]"
+                      className="h-9 w-11 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 sm:h-8 sm:w-10 dark:border-[#334155] dark:bg-[#1E293B]"
                     />
                     {BACKDROP_SWATCHES.map((hex) => (
                       <button
@@ -485,7 +485,7 @@ export function SubtitleStyleStudioView({
                         type="button"
                         onClick={() => patchDraft({ outlineColor: hex })}
                         aria-label={`Set outline color ${hex}`}
-                        className={`h-7 w-7 rounded border transition-transform ${
+                        className={`h-9 w-9 rounded border transition-transform sm:h-7 sm:w-7 ${
                           draft.outlineColor === hex
                             ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30 dark:border-[#60A5FA]'
                             : 'border-[#CBD5E1] dark:border-[#475569]'
@@ -565,7 +565,7 @@ export function SubtitleStyleStudioView({
                       onChange={(e) =>
                         patchDraft({ backgroundColor: e.target.value.toUpperCase() })
                       }
-                      className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 dark:border-[#334155] dark:bg-[#1E293B]"
+                      className="h-9 w-11 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 sm:h-8 sm:w-10 dark:border-[#334155] dark:bg-[#1E293B]"
                     />
                     {BACKDROP_SWATCHES.map((hex) => (
                       <button
@@ -573,7 +573,7 @@ export function SubtitleStyleStudioView({
                         type="button"
                         onClick={() => patchDraft({ backgroundColor: hex })}
                         aria-label={`Set box color ${hex}`}
-                        className={`h-7 w-7 rounded border transition-transform ${
+                        className={`h-9 w-9 rounded border transition-transform sm:h-7 sm:w-7 ${
                           draft.backgroundColor === hex
                             ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30 dark:border-[#60A5FA]'
                             : 'border-[#CBD5E1] dark:border-[#475569]'
@@ -611,7 +611,7 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 4. Placement & Margins */}
-          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 sm:p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
                 Placement &amp; Safe Margins
@@ -635,7 +635,7 @@ export function SubtitleStyleStudioView({
                       type="button"
                       onClick={() => patchDraft({ alignment: cell.id })}
                       title={getAlignmentLabel(cell.id)}
-                      className={`flex h-10 items-center justify-center rounded border font-mono text-[11px] font-medium transition-colors ${
+                      className={`flex h-11 items-center justify-center rounded border font-mono text-[11px] font-medium transition-colors sm:h-10 ${
                         active
                           ? 'border-[#2563EB] bg-[#2563EB] text-white'
                           : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:border-[#94A3B8] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:border-[#475569] dark:hover:text-[#F8FAFC]'
@@ -698,7 +698,7 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 5. Line Wrapping & Cue Density */}
-          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 sm:p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
               Line Wrapping &amp; Cue Pacing
             </h3>
@@ -737,7 +737,7 @@ export function SubtitleStyleStudioView({
                       key={n}
                       type="button"
                       onClick={() => patchDraft({ maxLines: n })}
-                      className={`flex-1 rounded py-1 font-mono text-xs font-medium tabular-nums transition-colors ${
+                      className={`min-h-[36px] flex-1 rounded py-1 font-mono text-xs font-medium tabular-nums transition-colors sm:min-h-0 ${
                         draft.maxLines === n
                           ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                           : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'

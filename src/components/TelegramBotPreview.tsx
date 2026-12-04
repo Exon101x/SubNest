@@ -135,7 +135,7 @@ function isSameFormatSet(a: SubtitleFormat[], b: SubtitleFormat[]): boolean {
 }
 
 const BTN_BASE =
-  'truncate rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors';
+  'truncate rounded-md border px-2 py-2 text-[11px] font-medium transition-colors sm:py-1.5';
 const BTN_DEFAULT =
   'border-[#CBD5E1] bg-[#FFFFFF]/90 text-[#1E293B] hover:border-[#2563EB] hover:text-[#1D4ED8] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] dark:hover:border-[#60A5FA] dark:hover:text-[#93C5FD]';
 const BTN_ACTIVE =
@@ -228,7 +228,7 @@ export function TelegramBotPreview({
       aria-label="Live Telegram card preview"
       className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]"
     >
-      <div className="space-y-3 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
+      <div className="space-y-3 border-b border-[#E2E8F0] px-4 py-3.5 sm:px-5 dark:border-[#1E293B]">
         <div>
           <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
             Live Telegram UI Preview
@@ -238,7 +238,7 @@ export function TelegramBotPreview({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
+        <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
           {primaryTabs.map(([id, label]) => (
             <button
               key={id}
@@ -251,7 +251,7 @@ export function TelegramBotPreview({
                   setPreviewAttempt(1);
                 }
               }}
-              className={`flex-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`min-h-[32px] flex-1 shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-[11px] font-medium transition-colors sm:min-h-0 sm:px-2 ${
                 activePrimaryTab === id
                   ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                   : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
