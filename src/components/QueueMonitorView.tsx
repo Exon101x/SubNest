@@ -181,14 +181,14 @@ export function QueueMonitorView({
       {/* Quiet 4-Column Operational Summary */}
       <section
         aria-label="Operational summary"
-        className="grid grid-cols-2 divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+        className="grid grid-cols-2 divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-[#1E293B] dark:border-[#1E293B] dark:bg-[#0F172A]"
       >
         <div className="px-5 py-4">
-          <p className="text-xs font-medium text-[#64748B]">Active Workers</p>
-          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums">
+          <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Active Workers</p>
+          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
             {activeJobs.length} / {maxWorkers}
           </p>
-          <p className="mt-1 truncate text-xs text-[#64748B]">
+          <p className="mt-1 truncate text-xs text-[#64748B] dark:text-[#94A3B8]">
             {settings?.queuePaused
               ? 'Pool paused'
               : activeJobs.length > 0
@@ -198,34 +198,34 @@ export function QueueMonitorView({
         </div>
 
         <div className="px-5 py-4">
-          <p className="text-xs font-medium text-[#64748B]">Pending Queue</p>
-          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums">
+          <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Pending Queue</p>
+          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
             {queuedJobs.length} / {maxQueueDepth}
           </p>
-          <p className="mt-1 text-xs text-[#64748B]">
+          <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
             Fair per-chat cap ({settings?.maxQueuedPerChat ?? 5}/chat)
           </p>
         </div>
 
         <div className="px-5 py-4">
-          <p className="text-xs font-medium text-[#64748B]">Completed Jobs</p>
-          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums">
+          <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Completed Jobs</p>
+          <p className="mt-1.5 font-mono text-xl font-semibold text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
             {completedCount}
           </p>
-          <p className="mt-1 text-xs text-[#64748B]">
+          <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
             {cachedModels}/{totalModels} Whisper models cached
           </p>
         </div>
 
         <div className="px-5 py-4">
-          <p className="text-xs font-medium text-[#64748B]">Telegram Bot</p>
+          <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Telegram Bot</p>
           <p
             className={`mt-1.5 text-xl font-semibold ${
               botStatus?.running
-                ? 'text-[#16A34A]'
+                ? 'text-[#16A34A] dark:text-[#4ADE80]'
                 : botStatus?.tokenConfigured
-                  ? 'text-[#D97706]'
-                  : 'text-[#475569]'
+                  ? 'text-[#D97706] dark:text-[#FBBF24]'
+                  : 'text-[#475569] dark:text-[#CBD5E1]'
             }`}
           >
             {botStatus?.running
@@ -234,7 +234,7 @@ export function QueueMonitorView({
                 ? 'Stopped'
                 : 'Local Mode'}
           </p>
-          <p className="mt-1 truncate text-xs text-[#64748B]">
+          <p className="mt-1 truncate text-xs text-[#64748B] dark:text-[#94A3B8]">
             {botStatus?.username
               ? `@${botStatus.username}`
               : 'Configure token in Bot Setup'}
@@ -247,21 +247,24 @@ export function QueueMonitorView({
 
       {/* Non-blocking Telegram Bot token notice when running in Local Mode */}
       {botStatus && !botStatus.tokenConfigured && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]">
           <div className="min-w-0">
-            <p className="text-sm font-medium text-[#0F172A]">
+            <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
               Running in Local Test Mode — Telegram bot token not detected
             </p>
-            <p className="mt-0.5 text-xs text-[#64748B]">
+            <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
               Upload any video or audio file now to test multi-task local Whisper subtitling, or add{' '}
-              <span className="font-mono text-[#334155]">TELEGRAM_BOT_TOKEN</span> in server secrets to enable Telegram polling.
+              <span className="font-mono text-[#334155] dark:text-[#CBD5E1]">
+                TELEGRAM_BOT_TOKEN
+              </span>{' '}
+              in server secrets to enable Telegram polling.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onGoToSetup}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC]"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
             >
               <Settings2 className="h-3.5 w-3.5" />
               Bot Setup
@@ -269,7 +272,7 @@ export function QueueMonitorView({
             <button
               type="button"
               onClick={onOpenUpload}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B]"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
               <Upload className="h-3.5 w-3.5" />
               Upload Media
@@ -280,13 +283,13 @@ export function QueueMonitorView({
 
       {/* Live Worker Slots + Status Distribution Split */}
       <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-[minmax(0,1fr)_350px]">
-        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
             <div>
-              <h2 className="text-sm font-semibold text-[#0F172A]">
+              <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                 Worker Pool Slots ({activeJobs.length} / {maxWorkers} busy)
               </h2>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
                 Pipelined FFmpeg extraction, local Whisper ONNX inference, and delivery
               </p>
             </div>
@@ -296,7 +299,7 @@ export function QueueMonitorView({
                   type="button"
                   onClick={handleTogglePause}
                   disabled={queueBusy}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B]"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
                 >
                   <Play className="h-3.5 w-3.5" />
                   Resume Pool
@@ -305,16 +308,16 @@ export function QueueMonitorView({
                 <button
                   type="button"
                   onClick={onOpenUpload}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC]"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                 >
-                  <Upload className="h-3.5 w-3.5 text-[#475569]" />
+                  <Upload className="h-3.5 w-3.5 text-[#475569] dark:text-[#94A3B8]" />
                   Enqueue Media
                 </button>
               )}
             </div>
           </div>
 
-          <div className="flex flex-1 flex-col divide-y divide-[#E2E8F0]">
+          <div className="flex flex-1 flex-col divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
             {workerSlots.map((slot) => {
               const isBusy = slot.jobId !== null && slot.status !== 'idle';
               const job = slot.jobId ? jobs.find((j) => j.id === slot.jobId) ?? null : null;
@@ -330,15 +333,23 @@ export function QueueMonitorView({
                     className="flex items-center justify-between gap-4 px-5 py-4 text-xs"
                   >
                     <div className="flex min-w-0 items-center gap-3">
-                      <span className="font-mono font-medium text-[#64748B] tabular-nums">
+                      <span className="font-mono font-medium text-[#64748B] tabular-nums dark:text-[#94A3B8]">
                         Slot {slot.slotIndex + 1}
                       </span>
-                      <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
-                      <span className={isThrottled ? 'font-medium text-[#D97706]' : 'text-[#64748B]'}>
+                      <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span
+                        className={
+                          isThrottled
+                            ? 'font-medium text-[#D97706] dark:text-[#FBBF24]'
+                            : 'text-[#64748B] dark:text-[#94A3B8]'
+                        }
+                      >
                         {slot.stageDetail}
                       </span>
                     </div>
-                    <span className="font-mono text-[11px] text-[#94A3B8] tabular-nums">
+                    <span className="font-mono text-[11px] text-[#94A3B8] tabular-nums dark:text-[#64748B]">
                       0%
                     </span>
                   </div>
@@ -363,17 +374,19 @@ export function QueueMonitorView({
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-baseline gap-x-2">
-                        <span className="font-mono text-xs font-semibold text-[#2563EB] tabular-nums">
+                        <span className="font-mono text-xs font-semibold text-[#2563EB] tabular-nums dark:text-[#60A5FA]">
                           Slot {slot.slotIndex + 1}
                         </span>
-                        <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
-                        <p className="truncate text-sm font-semibold text-[#0F172A]">
+                        <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+                          ·
+                        </span>
+                        <p className="truncate text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                           {slot.fileName}
                         </p>
                       </div>
 
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B]">
-                        <span className="font-medium text-[#2563EB]">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                        <span className="font-medium text-[#2563EB] dark:text-[#60A5FA]">
                           {statusLabel(slot.status === 'idle' ? 'queued' : slot.status)}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -393,13 +406,13 @@ export function QueueMonitorView({
                           </>
                         )}
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono text-[#334155] tabular-nums">
+                        <span className="font-mono text-[#334155] tabular-nums dark:text-[#CBD5E1]">
                           {etaEstimate.formattedSpeed}
                         </span>
                         {slot.attemptCount > 1 && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono font-medium text-[#D97706] tabular-nums">
+                            <span className="font-mono font-medium text-[#D97706] tabular-nums dark:text-[#FBBF24]">
                               Attempt {slot.attemptCount}/{slot.maxAttempts}
                             </span>
                           </>
@@ -409,10 +422,12 @@ export function QueueMonitorView({
 
                     <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right font-mono tabular-nums">
-                        <p className="text-sm font-semibold text-[#2563EB]">{slot.progress}%</p>
-                        <p className="text-[11px] text-[#64748B]">
+                        <p className="text-sm font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                          {slot.progress}%
+                        </p>
+                        <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                           Elapsed {formatDuration(elapsedSec)} · ETR{' '}
-                          <span className="font-medium text-[#0F172A]">
+                          <span className="font-medium text-[#0F172A] dark:text-[#F1F5F9]">
                             {etaEstimate.formattedEta}
                           </span>
                         </p>
@@ -421,7 +436,7 @@ export function QueueMonitorView({
                         type="button"
                         onClick={() => handleCancelById(slot.jobId!, slot.fileName ?? 'job')}
                         disabled={busyId === slot.jobId}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                       >
                         <Square className="h-2.5 w-2.5 fill-current" />
                         Cancel
@@ -429,15 +444,15 @@ export function QueueMonitorView({
                     </div>
                   </div>
 
-                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
                     <div
-                      className="h-full bg-[#2563EB] transition-[width] duration-200 ease-out"
+                      className="h-full bg-[#2563EB] transition-[width] duration-200 ease-out dark:bg-[#3B82F6]"
                       style={{ width: `${slot.progress}%` }}
                     />
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <p className="text-[#475569]">{slot.stageDetail}</p>
-                    <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                    <p className="text-[#475569] dark:text-[#CBD5E1]">{slot.stageDetail}</p>
+                    <span className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
                       Est. remaining {etaEstimate.formattedEta}
                     </span>
                   </div>
@@ -451,13 +466,13 @@ export function QueueMonitorView({
       </div>
 
       {/* Queue Management Table */}
-      <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+      <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F172A]">
+            <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
               Pending Queue ({queuedJobs.length} / {maxQueueDepth})
             </h2>
-            <p className="text-xs text-[#64748B]">
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
               Per-chat fair round-robin scheduling with exponential-backoff retries
             </p>
           </div>
@@ -465,16 +480,16 @@ export function QueueMonitorView({
             type="button"
             onClick={handleTogglePause}
             disabled={queueBusy || !settings}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
           >
             {settings?.queuePaused ? (
               <>
-                <Play className="h-3.5 w-3.5 text-[#16A34A]" />
+                <Play className="h-3.5 w-3.5 text-[#16A34A] dark:text-[#4ADE80]" />
                 Resume Queue
               </>
             ) : (
               <>
-                <Pause className="h-3.5 w-3.5 text-[#D97706]" />
+                <Pause className="h-3.5 w-3.5 text-[#D97706] dark:text-[#FBBF24]" />
                 Pause Queue
               </>
             )}
@@ -483,8 +498,10 @@ export function QueueMonitorView({
 
         {queuedJobs.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-9 text-center">
-            <p className="text-xs font-medium text-[#334155]">Pending queue is empty</p>
-            <p className="mt-1 max-w-md text-xs text-[#64748B]">
+            <p className="text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+              Pending queue is empty
+            </p>
+            <p className="mt-1 max-w-md text-xs text-[#64748B] dark:text-[#94A3B8]">
               Incoming Telegram videos and local uploads will be scheduled fairly across active worker slots.
             </p>
           </div>
@@ -492,7 +509,7 @@ export function QueueMonitorView({
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]">
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] dark:border-[#1E293B] dark:bg-[#1E293B]/60 dark:text-[#94A3B8]">
                   <th className="px-5 py-2.5 font-medium">#</th>
                   <th className="px-4 py-2.5 font-medium">Media File</th>
                   <th className="px-4 py-2.5 font-medium">Source</th>
@@ -502,47 +519,54 @@ export function QueueMonitorView({
                   <th className="px-5 py-2.5 text-right font-medium">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E8F0]">
+              <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
                 {queuedJobs.map((job, idx) => {
                   const retryWaitSec = job.nextRetryAt
                     ? Math.max(0, Math.ceil((Date.parse(job.nextRetryAt) - nowTick) / 1000))
                     : 0;
                   return (
-                    <tr key={job.id} className="transition-colors hover:bg-[#F8FAFC]">
-                      <td className="px-5 py-2.5 font-mono text-[#64748B] tabular-nums">
+                    <tr
+                      key={job.id}
+                      className="transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
+                    >
+                      <td className="px-5 py-2.5 font-mono text-[#64748B] tabular-nums dark:text-[#94A3B8]">
                         {idx + 1}
                       </td>
                       <td className="max-w-[230px] px-4 py-2.5">
-                        <p className="truncate font-medium text-[#0F172A]">{job.fileName}</p>
-                        <p className="text-[11px] text-[#64748B]">
+                        <p className="truncate font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                          {job.fileName}
+                        </p>
+                        <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                           Queued {formatRelativeTime(job.createdAt)}
                           {job.priority > 0 ? ' · High priority' : ''}
                         </p>
                       </td>
-                      <td className="whitespace-nowrap px-4 py-2.5 text-[#475569]">
+                      <td className="whitespace-nowrap px-4 py-2.5 text-[#475569] dark:text-[#CBD5E1]">
                         {job.source === 'telegram' ? job.senderName : 'Local Upload'}
                       </td>
-                      <td className="px-4 py-2.5 text-[#475569]">
-                        <span className="font-mono text-[#0F172A]">{job.model}</span>
-                        <span className="mx-1.5 text-[#CBD5E1]">·</span>
+                      <td className="px-4 py-2.5 text-[#475569] dark:text-[#CBD5E1]">
+                        <span className="font-mono text-[#0F172A] dark:text-[#F8FAFC]">
+                          {job.model}
+                        </span>
+                        <span className="mx-1.5 text-[#CBD5E1] dark:text-[#334155]">·</span>
                         <span>
                           {job.requestedFormats.map((f) => FORMAT_META[f].shortLabel).join(', ')}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-4 py-2.5">
                         {retryWaitSec > 0 ? (
-                          <span className="font-mono font-medium text-[#D97706] tabular-nums">
+                          <span className="font-mono font-medium text-[#D97706] tabular-nums dark:text-[#FBBF24]">
                             Retry {job.attemptCount + 1}/{job.maxAttempts} in {retryWaitSec}s
                           </span>
                         ) : job.attemptCount > 0 ? (
-                          <span className="font-mono text-[#D97706] tabular-nums">
+                          <span className="font-mono text-[#D97706] tabular-nums dark:text-[#FBBF24]">
                             Retry {job.attemptCount + 1}/{job.maxAttempts} ready
                           </span>
                         ) : (
-                          <span className="text-[#64748B]">Fair queue</span>
+                          <span className="text-[#64748B] dark:text-[#94A3B8]">Fair queue</span>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#475569] tabular-nums">
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#475569] tabular-nums dark:text-[#CBD5E1]">
                         {formatBytes(job.fileSizeBytes)}
                       </td>
                       <td className="whitespace-nowrap px-5 py-2.5 text-right">
@@ -552,7 +576,7 @@ export function QueueMonitorView({
                               type="button"
                               onClick={() => handlePrioritize(job)}
                               disabled={busyId === job.id}
-                              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40"
+                              className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
                             >
                               <ArrowUp className="h-3 w-3" />
                               {retryWaitSec > 0 ? 'Run Now' : 'Prioritize'}
@@ -562,7 +586,7 @@ export function QueueMonitorView({
                             type="button"
                             onClick={() => handleCancelById(job.id, job.fileName)}
                             disabled={busyId === job.id}
-                            className="rounded border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                            className="rounded border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                           >
                             Cancel
                           </button>
@@ -579,20 +603,26 @@ export function QueueMonitorView({
 
       {/* Recently Completed Quick Access */}
       {recentCompleted.length > 0 && (
-        <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-          <div className="border-b border-[#E2E8F0] px-5 py-3.5">
-            <h2 className="text-sm font-semibold text-[#0F172A]">Recently Completed</h2>
+        <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
+            <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+              Recently Completed
+            </h2>
           </div>
-          <div className="divide-y divide-[#E2E8F0]">
+          <div className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
             {recentCompleted.map((job) => (
               <div
                 key={job.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-[#F8FAFC]"
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
               >
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-[#0F172A]">{job.fileName}</p>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B]">
-                    <span className="font-medium text-[#16A34A]">Completed</span>
+                  <p className="truncate text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    {job.fileName}
+                  </p>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    <span className="font-medium text-[#16A34A] dark:text-[#4ADE80]">
+                      Completed
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{job.segmentCount} cues</span>
                     <span aria-hidden="true">·</span>
@@ -608,9 +638,9 @@ export function QueueMonitorView({
                 <button
                   type="button"
                   onClick={() => onInspectJob(job.id)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                 >
-                  <Eye className="h-3.5 w-3.5 text-[#475569]" />
+                  <Eye className="h-3.5 w-3.5 text-[#475569] dark:text-[#94A3B8]" />
                   Inspect Subtitles
                 </button>
               </div>

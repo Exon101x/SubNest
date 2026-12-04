@@ -178,19 +178,22 @@ export function UploadMediaDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/30"
+      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/30 dark:bg-black/60"
       role="dialog"
       aria-modal="true"
       aria-labelledby="upload-drawer-title"
     >
       <div className="fixed inset-0" onClick={uploading ? undefined : onClose} />
-      <div className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[#E2E8F0] bg-[#FFFFFF]">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-6 py-4">
+      <div className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-6 py-4 dark:border-[#1E293B]">
           <div>
-            <h2 id="upload-drawer-title" className="text-base font-semibold text-[#0F172A]">
+            <h2
+              id="upload-drawer-title"
+              className="text-base font-semibold text-[#0F172A] dark:text-[#F8FAFC]"
+            >
               Enqueue Local Media
             </h2>
-            <p className="mt-0.5 text-xs text-[#64748B]">
+            <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
               Processed 100% on-device with local FFmpeg and Whisper
             </p>
           </div>
@@ -198,7 +201,7 @@ export function UploadMediaDrawer({
             type="button"
             onClick={onClose}
             disabled={uploading}
-            className="flex h-9 w-9 items-center justify-center rounded-md text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:opacity-40"
+            className="flex h-9 w-9 items-center justify-center rounded-md text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:opacity-40 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
             aria-label="Close drawer"
           >
             <X className="h-4 w-4" />
@@ -207,14 +210,14 @@ export function UploadMediaDrawer({
 
         <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-y-auto px-6 py-5">
           {/* Source mode switch */}
-          <div className="mb-5 flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1">
+          <div className="mb-5 flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
             <button
               type="button"
               onClick={() => setMode('file')}
               className={`flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors ${
                 mode === 'file'
-                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                  : 'text-[#475569] hover:text-[#0F172A]'
+                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                  : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
               }`}
             >
               Upload Video or Audio
@@ -224,8 +227,8 @@ export function UploadMediaDrawer({
               onClick={() => setMode('record')}
               className={`flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors ${
                 mode === 'record'
-                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                  : 'text-[#475569] hover:text-[#0F172A]'
+                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                  : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
               }`}
             >
               Record Mic Clip
@@ -248,8 +251,8 @@ export function UploadMediaDrawer({
               onClick={() => fileInputRef.current?.click()}
               className={`mb-5 flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-6 py-8 text-center transition-colors ${
                 dragActive
-                  ? 'border-[#2563EB] bg-[#EFF6FF]'
-                  : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#94A3B8]'
+                  ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/40'
+                  : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#94A3B8] dark:border-[#334155] dark:bg-[#0B1120] dark:hover:border-[#475569]'
               }`}
             >
               <input
@@ -259,20 +262,20 @@ export function UploadMediaDrawer({
                 className="hidden"
                 onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
               />
-              <Upload className="mb-2.5 h-5 w-5 text-[#475569]" />
-              <p className="text-sm font-medium text-[#0F172A]">
+              <Upload className="mb-2.5 h-5 w-5 text-[#475569] dark:text-[#94A3B8]" />
+              <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
                 Drop a video or audio file here, or click to browse
               </p>
-              <p className="mt-1 text-xs text-[#64748B]">
+              <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 MP4, MOV, MKV, WebM, MP3, WAV, OGG, M4A · up to 100 MB
               </p>
             </div>
           ) : (
-            <div className="mb-5 flex flex-col items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-6 py-7 text-center">
-              <p className="font-mono text-2xl font-medium text-[#0F172A] tabular-nums">
+            <div className="mb-5 flex flex-col items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-6 py-7 text-center dark:border-[#1E293B] dark:bg-[#0B1120]">
+              <p className="font-mono text-2xl font-medium text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
                 {formatDuration(recordSeconds)}
               </p>
-              <p className="mt-1 text-xs text-[#64748B]">
+              <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 {recording
                   ? 'Recording locally in browser. Speak clearly, then stop to enqueue.'
                   : 'Record a quick spoken clip to test local Whisper transcription.'}
@@ -282,7 +285,7 @@ export function UploadMediaDrawer({
                   <button
                     type="button"
                     onClick={startRecording}
-                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B]"
+                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
                   >
                     <Mic className="h-3.5 w-3.5" />
                     Start Recording
@@ -302,16 +305,18 @@ export function UploadMediaDrawer({
           )}
 
           {selectedFile && (
-            <div className="mb-5 flex items-center justify-between gap-3 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2.5">
+            <div className="mb-5 flex items-center justify-between gap-3 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2.5 dark:border-[#1E293B] dark:bg-[#1E293B]/60">
               <div className="flex min-w-0 items-center gap-2.5">
                 {isVideoFile ? (
-                  <FileVideo className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                  <FileVideo className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
                 ) : (
-                  <FileAudio className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                  <FileAudio className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
                 )}
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-[#0F172A]">{selectedFile.name}</p>
-                  <p className="font-mono text-xs text-[#64748B] tabular-nums">
+                  <p className="truncate text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    {selectedFile.name}
+                  </p>
+                  <p className="font-mono text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
                     {formatBytes(selectedFile.size)} · {isVideoFile ? 'Video' : 'Audio'}
                   </p>
                 </div>
@@ -319,7 +324,7 @@ export function UploadMediaDrawer({
               <button
                 type="button"
                 onClick={() => setSelectedFile(null)}
-                className="text-xs font-medium text-[#64748B] hover:text-[#0F172A]"
+                className="text-xs font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
               >
                 Remove
               </button>
@@ -329,14 +334,17 @@ export function UploadMediaDrawer({
           {/* Model & Language */}
           <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="upload-model" className="mb-1.5 block text-xs font-medium text-[#334155]">
+              <label
+                htmlFor="upload-model"
+                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+              >
                 Local Whisper Model
               </label>
               <select
                 id="upload-model"
                 value={model}
                 onChange={(e) => setModel(e.target.value as WhisperModelId)}
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
               >
                 {(() => {
                   const allModels = getAllModelDefinitions(settings?.customModels);
@@ -365,14 +373,17 @@ export function UploadMediaDrawer({
             </div>
 
             <div>
-              <label htmlFor="upload-lang" className="mb-1.5 block text-xs font-medium text-[#334155]">
+              <label
+                htmlFor="upload-lang"
+                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+              >
                 Spoken Language
               </label>
               <select
                 id="upload-lang"
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
               >
                 {SUPPORTED_LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -385,7 +396,10 @@ export function UploadMediaDrawer({
 
           {/* Subtitle Style Preset */}
           <div className="mb-5">
-            <label htmlFor="upload-style" className="mb-1.5 block text-xs font-medium text-[#334155]">
+            <label
+              htmlFor="upload-style"
+              className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+            >
               Subtitle Design Preset (ASS, VTT &amp; Burned MP4)
             </label>
             <select
@@ -396,7 +410,7 @@ export function UploadMediaDrawer({
                   e.target.value as 'default' | 'classic' | 'cinema' | 'creator_box' | 'minimal',
                 )
               }
-              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
             >
               <option value="default">
                 Saved Console Default (
@@ -413,10 +427,10 @@ export function UploadMediaDrawer({
 
           {/* Formats */}
           <div className="mb-6">
-            <span className="mb-2 block text-xs font-medium text-[#334155]">
+            <span className="mb-2 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
               Subtitle Outputs
             </span>
-            <div className="divide-y divide-[#E2E8F0] rounded-md border border-[#E2E8F0]">
+            <div className="divide-y divide-[#E2E8F0] rounded-md border border-[#E2E8F0] dark:divide-[#1E293B] dark:border-[#1E293B]">
               {ALL_FORMATS.map((fmt) => {
                 const checked = formats.includes(fmt);
                 const meta = FORMAT_META[fmt];
@@ -425,17 +439,21 @@ export function UploadMediaDrawer({
                     key={fmt}
                     type="button"
                     onClick={() => toggleFormat(fmt)}
-                    className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#F8FAFC]"
+                    className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/60"
                   >
                     <div>
-                      <p className="text-sm font-medium text-[#0F172A]">{meta.label}</p>
-                      <p className="text-xs text-[#64748B]">{meta.description}</p>
+                      <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                        {meta.label}
+                      </p>
+                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                        {meta.description}
+                      </p>
                     </div>
                     <span
                       className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
                         checked
                           ? 'border-[#2563EB] bg-[#2563EB] text-white'
-                          : 'border-[#CBD5E1] bg-[#FFFFFF]'
+                          : 'border-[#CBD5E1] bg-[#FFFFFF] dark:border-[#475569] dark:bg-[#1E293B]'
                       }`}
                     >
                       {checked && <Check className="h-3.5 w-3.5" />}
@@ -448,32 +466,32 @@ export function UploadMediaDrawer({
 
           {uploading && (
             <div className="mb-4">
-              <div className="mb-1.5 flex items-center justify-between text-xs text-[#475569]">
+              <div className="mb-1.5 flex items-center justify-between text-xs text-[#475569] dark:text-[#CBD5E1]">
                 <span>Uploading to local worker queue...</span>
                 <span className="font-mono tabular-nums">{uploadProgress}%</span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
                 <div
-                  className="h-full bg-[#2563EB] transition-[width] duration-150"
+                  className="h-full bg-[#2563EB] transition-[width] duration-150 dark:bg-[#3B82F6]"
                   style={{ width: `${uploadProgress}%` }}
                 />
               </div>
             </div>
           )}
 
-          <div className="mt-auto flex items-center justify-end gap-3 border-t border-[#E2E8F0] pt-4">
+          <div className="mt-auto flex items-center justify-end gap-3 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
             <button
               type="button"
               onClick={onClose}
               disabled={uploading}
-              className="whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40"
+              className="whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={!selectedFile || uploading || recording}
-              className="whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:cursor-not-allowed disabled:opacity-40"
+              className="whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
               {uploading ? 'Uploading...' : 'Start Local Transcription'}
             </button>

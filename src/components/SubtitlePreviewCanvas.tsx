@@ -99,25 +99,27 @@ export function SubtitlePreviewCanvas({
   const longestLine = wrappedLines.reduce((max, line) => Math.max(max, line.length), 0);
 
   return (
-    <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
+    <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
       {!compact && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3 dark:border-[#1E293B]">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F172A]">Live Subtitle Stage</h2>
-            <p className="mt-0.5 text-xs text-[#64748B]">
+            <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+              Live Subtitle Stage
+            </h2>
+            <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
               1:1 host-font preview for burned-in MP4, ASS, and WebVTT
             </p>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-0.5 rounded-md bg-[#F1F5F9] p-0.5">
+            <div className="flex items-center gap-0.5 rounded-md bg-[#F1F5F9] p-0.5 dark:bg-[#1E293B]">
               <button
                 type="button"
                 onClick={() => setAspect('16:9')}
                 className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-medium transition-colors ${
                   aspect === '16:9'
-                    ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                    : 'text-[#475569] hover:text-[#0F172A]'
+                    ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                    : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
                 }`}
               >
                 <Monitor className="h-3 w-3" />
@@ -128,8 +130,8 @@ export function SubtitlePreviewCanvas({
                 onClick={() => setAspect('9:16')}
                 className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-medium transition-colors ${
                   aspect === '9:16'
-                    ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                    : 'text-[#475569] hover:text-[#0F172A]'
+                    ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                    : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
                 }`}
               >
                 <Smartphone className="h-3 w-3" />
@@ -143,8 +145,8 @@ export function SubtitlePreviewCanvas({
               aria-pressed={showSafeGrid}
               className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                 showSafeGrid
-                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                  : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC]'
+                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
+                  : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
               }`}
             >
               <Grid3X3 className="h-3 w-3" />
@@ -155,7 +157,7 @@ export function SubtitlePreviewCanvas({
       )}
 
       {/* Video Stage Viewport */}
-      <div className={`flex justify-center bg-[#F1F5F9] ${compact ? 'p-3' : 'p-4'}`}>
+      <div className={`flex justify-center bg-[#F1F5F9] dark:bg-[#0B1120] ${compact ? 'p-3' : 'p-4'}`}>
         <div
           className={`relative overflow-hidden rounded-md border border-[#334155] bg-[#0F172A] select-none ${
             aspect === '9:16' && !compact
@@ -233,8 +235,8 @@ export function SubtitlePreviewCanvas({
 
       {/* Live Metrics & Editable Sample Line */}
       {!compact && (
-        <div className="space-y-3 border-t border-[#E2E8F0] px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
+        <div className="space-y-3 border-t border-[#E2E8F0] px-4 py-3 dark:border-[#1E293B]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
             <span className="font-mono tabular-nums">
               {style.fontFamily} · {style.fontSize}px · {getAlignmentLabel(style.alignment)}
             </span>
@@ -247,7 +249,7 @@ export function SubtitlePreviewCanvas({
             <div>
               <label
                 htmlFor="studio-sample-caption"
-                className="mb-1 block text-[11px] font-medium text-[#475569]"
+                className="mb-1 block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]"
               >
                 Preview Sample Caption
               </label>
@@ -257,7 +259,7 @@ export function SubtitlePreviewCanvas({
                 value={sampleText}
                 onChange={(e) => onSampleTextChange(e.target.value)}
                 placeholder="Type sample speech to test wrapping and alignment..."
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
               />
             </div>
           )}

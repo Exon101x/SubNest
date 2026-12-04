@@ -57,16 +57,20 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
   const chartData =
     total > 0
       ? nonZeroSlices
-      : [{ key: 'empty', label: 'No Jobs', value: 1, color: '#E2E8F0' }];
+      : [{ key: 'empty', label: 'No Jobs', value: 1, color: 'var(--chart-empty)' }];
 
   return (
     <section
       aria-label="Job status distribution"
-      className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]"
+      className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]"
     >
-      <div className="border-b border-[#E2E8F0] px-5 py-3.5">
-        <h2 className="text-sm font-semibold text-[#0F172A]">Status Distribution</h2>
-        <p className="text-xs text-[#64748B]">Live breakdown across queue and history</p>
+      <div className="border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
+        <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+          Status Distribution
+        </h2>
+        <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+          Live breakdown across queue and history
+        </p>
       </div>
 
       <div className="flex flex-1 flex-col justify-center gap-4 px-5 py-4 sm:flex-row sm:items-center lg:flex-col xl:flex-row">
@@ -97,15 +101,15 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
                     return [`${count} (${pct}%)`, String(name)];
                   }}
                   contentStyle={{
-                    backgroundColor: '#FFFFFF',
-                    border: '1px solid #E2E8F0',
+                    backgroundColor: 'var(--surface)',
+                    border: '1px solid var(--border)',
                     borderRadius: '6px',
                     fontSize: '12px',
                     padding: '6px 10px',
-                    boxShadow: '0 2px 6px rgba(15, 23, 42, 0.06)',
+                    boxShadow: '0 2px 6px rgba(15, 23, 42, 0.16)',
                   }}
                   itemStyle={{
-                    color: '#0F172A',
+                    color: 'var(--foreground)',
                     fontFamily: 'var(--font-mono)',
                     padding: 0,
                   }}
@@ -115,10 +119,10 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
           </ResponsiveContainer>
 
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="font-mono text-xl font-semibold leading-none text-[#0F172A] tabular-nums">
+            <span className="font-mono text-xl font-semibold leading-none text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
               {total}
             </span>
-            <span className="mt-1 text-[11px] text-[#64748B]">
+            <span className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
               {total === 1 ? 'Job' : 'Jobs'}
             </span>
           </div>
@@ -138,11 +142,15 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
                     style={{ backgroundColor: slice.color }}
                     aria-hidden="true"
                   />
-                  <span className="truncate text-[#334155]">{slice.label}</span>
+                  <span className="truncate text-[#334155] dark:text-[#CBD5E1]">{slice.label}</span>
                 </div>
                 <div className="flex items-baseline gap-2 font-mono tabular-nums">
-                  <span className="font-medium text-[#0F172A]">{slice.value}</span>
-                  <span className="w-8 text-right text-[11px] text-[#64748B]">{pct}%</span>
+                  <span className="font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    {slice.value}
+                  </span>
+                  <span className="w-8 text-right text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    {pct}%
+                  </span>
                 </div>
               </div>
             );

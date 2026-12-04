@@ -148,19 +148,21 @@ export function SubtitleStyleStudioView({
   return (
     <div className="space-y-6">
       {/* Studio Action Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]">
         <div>
           <div className="flex flex-wrap items-baseline gap-2.5">
-            <h2 className="text-sm font-semibold text-[#0F172A]">
+            <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
               Default Subtitle Design &amp; Engine Studio
             </h2>
             {isDirty && (
-              <span className="text-xs font-medium text-[#D97706]">Unsaved changes</span>
+              <span className="text-xs font-medium text-[#D97706] dark:text-[#FBBF24]">
+                Unsaved changes
+              </span>
             )}
           </div>
-          <p className="mt-0.5 text-xs text-[#64748B]">
+          <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
             Applied to burned-in MP4, styled ASS, WebVTT, and new Telegram chats (override per chat via{' '}
-            <span className="font-mono text-[#334155]">/style</span>)
+            <span className="font-mono text-[#334155] dark:text-[#CBD5E1]">/style</span>)
           </p>
         </div>
 
@@ -170,7 +172,7 @@ export function SubtitleStyleStudioView({
               type="button"
               onClick={() => setDraft(savedStyle)}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Reset
@@ -180,10 +182,10 @@ export function SubtitleStyleStudioView({
             type="button"
             onClick={handleSave}
             disabled={saving || !isDirty}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               isDirty
-                ? 'bg-[#2563EB] hover:bg-[#1D4ED8]'
-                : 'bg-[#0F172A] hover:bg-[#1E293B]'
+                ? 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                : 'bg-[#0F172A] text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]'
             }`}
           >
             <Save className="h-3.5 w-3.5" />
@@ -203,15 +205,15 @@ export function SubtitleStyleStudioView({
           />
 
           {/* Generated ASS / WebVTT Output Inspector */}
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3">
+          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3 dark:border-[#1E293B]">
               <div className="flex items-center gap-2">
-                <Code2 className="h-4 w-4 text-[#475569]" />
-                <h3 className="text-xs font-semibold text-[#0F172A]">
+                <Code2 className="h-4 w-4 text-[#475569] dark:text-[#94A3B8]" />
+                <h3 className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                   Local Engine Optimizations &amp; Output Directives
                 </h3>
               </div>
-              <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-0.5">
+              <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-0.5 dark:bg-[#1E293B]">
                 {(['ass', 'vtt'] as const).map((fmt) => (
                   <button
                     key={fmt}
@@ -219,8 +221,8 @@ export function SubtitleStyleStudioView({
                     onClick={() => setCodeTab((prev) => (prev === fmt ? null : fmt))}
                     className={`whitespace-nowrap rounded px-2 py-1 font-mono text-[11px] font-medium uppercase transition-colors ${
                       codeTab === fmt
-                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                        : 'text-[#475569] hover:text-[#0F172A]'
+                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                        : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
                     }`}
                   >
                     {fmt === 'ass' ? 'ASS Header' : 'VTT Style'}
@@ -230,18 +232,22 @@ export function SubtitleStyleStudioView({
             </div>
 
             {codeTab && (
-              <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
-                <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-[#0F172A]">
+              <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 dark:border-[#1E293B] dark:bg-[#0B1120]">
+                <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-[#0F172A] dark:text-[#E2E8F0]">
                   {generatedStyleSnippet}
                 </pre>
               </div>
             )}
 
-            <div className="divide-y divide-[#E2E8F0]">
+            <div className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
               {ENGINE_OPTIMIZATIONS.map((opt) => (
                 <div key={opt.name} className="px-4 py-2.5">
-                  <p className="text-xs font-medium text-[#0F172A]">{opt.name}</p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-[#64748B]">{opt.detail}</p>
+                  <p className="text-xs font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    {opt.name}
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+                    {opt.detail}
+                  </p>
                 </div>
               ))}
             </div>
@@ -251,8 +257,8 @@ export function SubtitleStyleStudioView({
         {/* Right Controls Column */}
         <div className="space-y-5">
           {/* 1. One-Tap Style Presets */}
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
               One-Tap Style Presets
             </h3>
             <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -265,24 +271,28 @@ export function SubtitleStyleStudioView({
                     onClick={() => applyPreset(preset.id)}
                     className={`flex flex-col rounded-md border p-3 text-left transition-colors ${
                       active
-                        ? 'border-[#2563EB] bg-[#EFF6FF]'
-                        : 'border-[#E2E8F0] bg-[#FFFFFF] hover:border-[#CBD5E1] hover:bg-[#F8FAFC]'
+                        ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/50'
+                        : 'border-[#E2E8F0] bg-[#FFFFFF] hover:border-[#CBD5E1] hover:bg-[#F8FAFC] dark:border-[#1E293B] dark:bg-[#1E293B]/50 dark:hover:border-[#334155] dark:hover:bg-[#1E293B]'
                     }`}
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span
                         className={`text-xs font-semibold ${
-                          active ? 'text-[#1D4ED8]' : 'text-[#0F172A]'
+                          active
+                            ? 'text-[#1D4ED8] dark:text-[#93C5FD]'
+                            : 'text-[#0F172A] dark:text-[#F8FAFC]'
                         }`}
                       >
                         {preset.name}
                       </span>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />}
+                      {active && (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
+                      )}
                     </div>
-                    <p className="mt-1 text-[11px] leading-snug text-[#64748B]">
+                    <p className="mt-1 text-[11px] leading-snug text-[#64748B] dark:text-[#94A3B8]">
                       {preset.description}
                     </p>
-                    <p className="mt-2 font-mono text-[10px] text-[#475569] tabular-nums">
+                    <p className="mt-2 font-mono text-[10px] text-[#475569] tabular-nums dark:text-[#CBD5E1]">
                       {preset.style.fontFamily} · {preset.style.fontSize}px ·{' '}
                       {preset.style.backgroundMode === 'box' ? 'Box' : 'Outline'}
                     </p>
@@ -293,8 +303,8 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 2. Typography */}
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
               Typography
             </h3>
 
@@ -302,7 +312,7 @@ export function SubtitleStyleStudioView({
               <div>
                 <label
                   htmlFor="style-font-family"
-                  className="mb-1.5 block text-xs font-medium text-[#334155]"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
                 >
                   Host Font Family
                 </label>
@@ -312,7 +322,7 @@ export function SubtitleStyleStudioView({
                   onChange={(e) =>
                     patchDraft({ fontFamily: e.target.value as SubtitleFontFamily })
                   }
-                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                 >
                   {SUBTITLE_FONTS.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -324,10 +334,15 @@ export function SubtitleStyleStudioView({
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-xs">
-                  <label htmlFor="style-font-size" className="font-medium text-[#334155]">
+                  <label
+                    htmlFor="style-font-size"
+                    className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                  >
                     Font Size
                   </label>
-                  <span className="font-mono text-[#0F172A] tabular-nums">{draft.fontSize}px</span>
+                  <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
+                    {draft.fontSize}px
+                  </span>
                 </div>
                 <input
                   id="style-font-size"
@@ -336,7 +351,7 @@ export function SubtitleStyleStudioView({
                   max={48}
                   value={draft.fontSize}
                   onChange={(e) => patchDraft({ fontSize: Number(e.target.value) })}
-                  className="mt-1.5 w-full accent-[#2563EB]"
+                  className="mt-1.5 w-full accent-[#2563EB] dark:accent-[#3B82F6]"
                 />
               </div>
             </div>
@@ -358,8 +373,8 @@ export function SubtitleStyleStudioView({
                     onClick={() => patchDraft({ [key]: !on })}
                     className={`whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                       on
-                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                        : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC]'
+                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
+                        : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
                     }`}
                   >
                     {label}
@@ -370,12 +385,12 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 3. Colors, Outline & Background Box */}
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 space-y-4">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
                 Color &amp; Backdrop
               </h3>
-              <div className="flex items-center gap-0.5 rounded-md bg-[#F1F5F9] p-0.5">
+              <div className="flex items-center gap-0.5 rounded-md bg-[#F1F5F9] p-0.5 dark:bg-[#1E293B]">
                 {(
                   [
                     ['outline', 'Text Outline'],
@@ -394,8 +409,8 @@ export function SubtitleStyleStudioView({
                     }
                     className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
                       draft.backgroundMode === mode
-                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                        : 'text-[#475569] hover:text-[#0F172A]'
+                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                        : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
                     }`}
                   >
                     {label}
@@ -407,10 +422,15 @@ export function SubtitleStyleStudioView({
             {/* Text Color */}
             <div>
               <div className="mb-1.5 flex items-center justify-between text-xs">
-                <label htmlFor="style-text-color" className="font-medium text-[#334155]">
+                <label
+                  htmlFor="style-text-color"
+                  className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
                   Text Color
                 </label>
-                <span className="font-mono text-[#64748B]">{draft.textColor}</span>
+                <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
+                  {draft.textColor}
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -418,7 +438,7 @@ export function SubtitleStyleStudioView({
                   type="color"
                   value={draft.textColor}
                   onChange={(e) => patchDraft({ textColor: e.target.value.toUpperCase() })}
-                  className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5"
+                  className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 dark:border-[#334155] dark:bg-[#1E293B]"
                 />
                 {TEXT_SWATCHES.map((hex) => (
                   <button
@@ -428,8 +448,8 @@ export function SubtitleStyleStudioView({
                     aria-label={`Set text color ${hex}`}
                     className={`h-7 w-7 rounded border transition-transform ${
                       draft.textColor === hex
-                        ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30'
-                        : 'border-[#CBD5E1]'
+                        ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30 dark:border-[#60A5FA]'
+                        : 'border-[#CBD5E1] dark:border-[#475569]'
                     }`}
                     style={{ backgroundColor: hex }}
                   />
@@ -438,13 +458,18 @@ export function SubtitleStyleStudioView({
             </div>
 
             {draft.backgroundMode === 'outline' ? (
-              <div className="space-y-4 border-t border-[#E2E8F0] pt-4">
+              <div className="space-y-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
                 <div>
                   <div className="mb-1.5 flex items-center justify-between text-xs">
-                    <label htmlFor="style-outline-color" className="font-medium text-[#334155]">
+                    <label
+                      htmlFor="style-outline-color"
+                      className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                    >
                       Outline &amp; Shadow Color
                     </label>
-                    <span className="font-mono text-[#64748B]">{draft.outlineColor}</span>
+                    <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
+                      {draft.outlineColor}
+                    </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
@@ -452,7 +477,7 @@ export function SubtitleStyleStudioView({
                       type="color"
                       value={draft.outlineColor}
                       onChange={(e) => patchDraft({ outlineColor: e.target.value.toUpperCase() })}
-                      className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5"
+                      className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 dark:border-[#334155] dark:bg-[#1E293B]"
                     />
                     {BACKDROP_SWATCHES.map((hex) => (
                       <button
@@ -462,8 +487,8 @@ export function SubtitleStyleStudioView({
                         aria-label={`Set outline color ${hex}`}
                         className={`h-7 w-7 rounded border transition-transform ${
                           draft.outlineColor === hex
-                            ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30'
-                            : 'border-[#CBD5E1]'
+                            ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30 dark:border-[#60A5FA]'
+                            : 'border-[#CBD5E1] dark:border-[#475569]'
                         }`}
                         style={{ backgroundColor: hex }}
                       />
@@ -474,10 +499,13 @@ export function SubtitleStyleStudioView({
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
                     <div className="mb-1 flex items-center justify-between text-xs">
-                      <label htmlFor="style-outline-width" className="font-medium text-[#334155]">
+                      <label
+                        htmlFor="style-outline-width"
+                        className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                      >
                         Outline Thickness
                       </label>
-                      <span className="font-mono text-[#0F172A] tabular-nums">
+                      <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
                         {draft.outlineWidth}px
                       </span>
                     </div>
@@ -488,15 +516,18 @@ export function SubtitleStyleStudioView({
                       max={4}
                       value={draft.outlineWidth}
                       onChange={(e) => patchDraft({ outlineWidth: Number(e.target.value) })}
-                      className="w-full accent-[#2563EB]"
+                      className="w-full accent-[#2563EB] dark:accent-[#3B82F6]"
                     />
                   </div>
                   <div>
                     <div className="mb-1 flex items-center justify-between text-xs">
-                      <label htmlFor="style-shadow-depth" className="font-medium text-[#334155]">
+                      <label
+                        htmlFor="style-shadow-depth"
+                        className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                      >
                         Drop Shadow Depth
                       </label>
-                      <span className="font-mono text-[#0F172A] tabular-nums">
+                      <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
                         {draft.shadowDepth}px
                       </span>
                     </div>
@@ -507,19 +538,24 @@ export function SubtitleStyleStudioView({
                       max={4}
                       value={draft.shadowDepth}
                       onChange={(e) => patchDraft({ shadowDepth: Number(e.target.value) })}
-                      className="w-full accent-[#2563EB]"
+                      className="w-full accent-[#2563EB] dark:accent-[#3B82F6]"
                     />
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="space-y-4 border-t border-[#E2E8F0] pt-4">
+              <div className="space-y-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
                 <div>
                   <div className="mb-1.5 flex items-center justify-between text-xs">
-                    <label htmlFor="style-box-color" className="font-medium text-[#334155]">
+                    <label
+                      htmlFor="style-box-color"
+                      className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                    >
                       Background Box Color
                     </label>
-                    <span className="font-mono text-[#64748B]">{draft.backgroundColor}</span>
+                    <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
+                      {draft.backgroundColor}
+                    </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
@@ -529,7 +565,7 @@ export function SubtitleStyleStudioView({
                       onChange={(e) =>
                         patchDraft({ backgroundColor: e.target.value.toUpperCase() })
                       }
-                      className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5"
+                      className="h-8 w-10 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 dark:border-[#334155] dark:bg-[#1E293B]"
                     />
                     {BACKDROP_SWATCHES.map((hex) => (
                       <button
@@ -539,8 +575,8 @@ export function SubtitleStyleStudioView({
                         aria-label={`Set box color ${hex}`}
                         className={`h-7 w-7 rounded border transition-transform ${
                           draft.backgroundColor === hex
-                            ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30'
-                            : 'border-[#CBD5E1]'
+                            ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30 dark:border-[#60A5FA]'
+                            : 'border-[#CBD5E1] dark:border-[#475569]'
                         }`}
                         style={{ backgroundColor: hex }}
                       />
@@ -550,10 +586,13 @@ export function SubtitleStyleStudioView({
 
                 <div>
                   <div className="mb-1 flex items-center justify-between text-xs">
-                    <label htmlFor="style-box-opacity" className="font-medium text-[#334155]">
+                    <label
+                      htmlFor="style-box-opacity"
+                      className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                    >
                       Box Opacity
                     </label>
-                    <span className="font-mono text-[#0F172A] tabular-nums">
+                    <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
                       {draft.backgroundOpacity}%
                     </span>
                   </div>
@@ -564,7 +603,7 @@ export function SubtitleStyleStudioView({
                     max={100}
                     value={draft.backgroundOpacity}
                     onChange={(e) => patchDraft({ backgroundOpacity: Number(e.target.value) })}
-                    className="w-full accent-[#2563EB]"
+                    className="w-full accent-[#2563EB] dark:accent-[#3B82F6]"
                   />
                 </div>
               </div>
@@ -572,12 +611,12 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 4. Placement & Margins */}
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 space-y-4">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
                 Placement &amp; Safe Margins
               </h3>
-              <span className="font-mono text-xs text-[#2563EB]">
+              <span className="font-mono text-xs text-[#2563EB] dark:text-[#60A5FA]">
                 {getAlignmentLabel(draft.alignment)}
               </span>
             </div>
@@ -586,7 +625,7 @@ export function SubtitleStyleStudioView({
               <div
                 role="group"
                 aria-label="9-point subtitle placement grid"
-                className="grid grid-cols-3 gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2"
+                className="grid grid-cols-3 gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2 dark:border-[#1E293B] dark:bg-[#0B1120]"
               >
                 {ALIGNMENT_GRID.map((cell) => {
                   const active = draft.alignment === cell.id;
@@ -599,7 +638,7 @@ export function SubtitleStyleStudioView({
                       className={`flex h-10 items-center justify-center rounded border font-mono text-[11px] font-medium transition-colors ${
                         active
                           ? 'border-[#2563EB] bg-[#2563EB] text-white'
-                          : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:border-[#94A3B8] hover:text-[#0F172A]'
+                          : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:border-[#94A3B8] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:border-[#475569] dark:hover:text-[#F8FAFC]'
                       }`}
                     >
                       {cell.short}
@@ -611,10 +650,15 @@ export function SubtitleStyleStudioView({
               <div className="space-y-4">
                 <div>
                   <div className="mb-1 flex items-center justify-between text-xs">
-                    <label htmlFor="style-margin-v" className="font-medium text-[#334155]">
+                    <label
+                      htmlFor="style-margin-v"
+                      className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                    >
                       Vertical Margin
                     </label>
-                    <span className="font-mono text-[#0F172A] tabular-nums">{draft.marginV}px</span>
+                    <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
+                      {draft.marginV}px
+                    </span>
                   </div>
                   <input
                     id="style-margin-v"
@@ -623,16 +667,21 @@ export function SubtitleStyleStudioView({
                     max={180}
                     value={draft.marginV}
                     onChange={(e) => patchDraft({ marginV: Number(e.target.value) })}
-                    className="w-full accent-[#2563EB]"
+                    className="w-full accent-[#2563EB] dark:accent-[#3B82F6]"
                   />
                 </div>
 
                 <div>
                   <div className="mb-1 flex items-center justify-between text-xs">
-                    <label htmlFor="style-margin-h" className="font-medium text-[#334155]">
+                    <label
+                      htmlFor="style-margin-h"
+                      className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                    >
                       Horizontal Margin
                     </label>
-                    <span className="font-mono text-[#0F172A] tabular-nums">{draft.marginH}px</span>
+                    <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
+                      {draft.marginH}px
+                    </span>
                   </div>
                   <input
                     id="style-margin-h"
@@ -641,7 +690,7 @@ export function SubtitleStyleStudioView({
                     max={160}
                     value={draft.marginH}
                     onChange={(e) => patchDraft({ marginH: Number(e.target.value) })}
-                    className="w-full accent-[#2563EB]"
+                    className="w-full accent-[#2563EB] dark:accent-[#3B82F6]"
                   />
                 </div>
               </div>
@@ -649,18 +698,21 @@ export function SubtitleStyleStudioView({
           </section>
 
           {/* 5. Line Wrapping & Cue Density */}
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
               Line Wrapping &amp; Cue Pacing
             </h3>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs">
-                  <label htmlFor="style-max-chars" className="font-medium text-[#334155]">
+                  <label
+                    htmlFor="style-max-chars"
+                    className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                  >
                     Max Chars / Line
                   </label>
-                  <span className="font-mono text-[#0F172A] tabular-nums">
+                  <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
                     {draft.maxCharsPerLine}
                   </span>
                 </div>
@@ -671,15 +723,15 @@ export function SubtitleStyleStudioView({
                   max={64}
                   value={draft.maxCharsPerLine}
                   onChange={(e) => patchDraft({ maxCharsPerLine: Number(e.target.value) })}
-                  className="mt-1.5 w-full accent-[#2563EB]"
+                  className="mt-1.5 w-full accent-[#2563EB] dark:accent-[#3B82F6]"
                 />
               </div>
 
               <div>
-                <span className="mb-1.5 block text-xs font-medium text-[#334155]">
+                <span className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
                   Max Lines / Cue
                 </span>
-                <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1">
+                <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
                   {([1, 2, 3] as const).map((n) => (
                     <button
                       key={n}
@@ -687,8 +739,8 @@ export function SubtitleStyleStudioView({
                       onClick={() => patchDraft({ maxLines: n })}
                       className={`flex-1 rounded py-1 font-mono text-xs font-medium tabular-nums transition-colors ${
                         draft.maxLines === n
-                          ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                          : 'text-[#475569] hover:text-[#0F172A]'
+                          ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                          : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
                       }`}
                     >
                       {n} {n === 1 ? 'Line' : 'Lines'}

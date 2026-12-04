@@ -41,19 +41,19 @@ function GitHubMark() {
 
 export function AppFooter({ variant = 'workspace' }: AppFooterProps) {
   const linkClass =
-    'inline-flex items-center gap-1.5 whitespace-nowrap font-medium text-[#475569] transition-colors duration-150 hover:text-[#2563EB] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] rounded-sm';
+    'inline-flex items-center gap-1.5 whitespace-nowrap font-medium text-[#475569] transition-colors duration-150 hover:text-[#2563EB] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] rounded-sm dark:text-[#94A3B8] dark:hover:text-[#60A5FA]';
 
   if (variant === 'centered') {
     return (
-      <footer className="mt-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs text-[#64748B]">
+      <footer className="mt-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
         <span className="whitespace-nowrap">
-          <span className="font-semibold text-[#334155]">SubNest</span>
-          <span className="mx-1.5 text-[#CBD5E1]" aria-hidden="true">
+          <span className="font-semibold text-[#334155] dark:text-[#CBD5E1]">SubNest</span>
+          <span className="mx-1.5 text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
             ·
           </span>
-          Dev by <span className="font-medium text-[#0F172A]">Exon101x</span>
+          Dev by <span className="font-medium text-[#0F172A] dark:text-[#F8FAFC]">Exon101x</span>
         </span>
-        <span className="text-[#CBD5E1]" aria-hidden="true">
+        <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
           ·
         </span>
         <div className="flex items-center gap-3.5">
@@ -81,17 +81,17 @@ export function AppFooter({ variant = 'workspace' }: AppFooterProps) {
   }
 
   return (
-    <footer className="border-t border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5 lg:px-8">
-      <div className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-[#64748B]">
+    <footer className="border-t border-[#E2E8F0] bg-[#FFFFFF] px-5 py-3.5 lg:px-8 dark:border-[#1E293B] dark:bg-[#0F172A]">
+      <div className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="font-display font-semibold text-[#0F172A] whitespace-nowrap">
+          <span className="font-display font-semibold text-[#0F172A] whitespace-nowrap dark:text-[#F8FAFC]">
             SubNest
           </span>
-          <span className="text-[#CBD5E1]" aria-hidden="true">
+          <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
             ·
           </span>
           <span className="whitespace-nowrap">
-            Dev by <span className="font-medium text-[#334155]">Exon101x</span>
+            Dev by <span className="font-medium text-[#334155] dark:text-[#CBD5E1]">Exon101x</span>
           </span>
         </div>
 
@@ -108,7 +108,7 @@ export function AppFooter({ variant = 'workspace' }: AppFooterProps) {
             <TelegramMark />
             Telegram
           </a>
-          <span className="text-[#E2E8F0]" aria-hidden="true">
+          <span className="text-[#E2E8F0] dark:text-[#334155]" aria-hidden="true">
             /
           </span>
           <a

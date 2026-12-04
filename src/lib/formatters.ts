@@ -92,13 +92,13 @@ export function statusLabel(status: JobStatus): string {
 export function statusTextColor(status: JobStatus): string {
   switch (status) {
     case 'completed':
-      return 'text-[#16A34A]';
+      return 'text-[#16A34A] dark:text-[#4ADE80]';
     case 'failed':
     case 'canceled':
-      return 'text-[#DC2626]';
+      return 'text-[#DC2626] dark:text-[#F87171]';
     case 'queued':
-      return 'text-[#D97706]';
+      return 'text-[#D97706] dark:text-[#FBBF24]';
     default:
-      return 'text-[#2563EB]';
+      return 'text-[#2563EB] dark:text-[#60A5FA]';
   }
 }

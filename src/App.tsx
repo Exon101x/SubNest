@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useConsoleStore } from './hooks/useConsoleStore.ts';
+import { useTheme } from './hooks/useTheme.ts';
 import { QueueMonitorView } from './components/QueueMonitorView.tsx';
 import { JobHistoryView } from './components/JobHistoryView.tsx';
 import { SubtitleStyleStudioView } from './components/SubtitleStyleStudioView.tsx';
@@ -23,6 +24,7 @@ import { UploadMediaDrawer } from './components/UploadMediaDrawer.tsx';
 import { SubtitleInspectorDrawer } from './components/SubtitleInspectorDrawer.tsx';
 import { PasscodeGate } from './components/PasscodeGate.tsx';
 import { AppFooter } from './components/AppFooter.tsx';
+import { ThemeToggle } from './components/ThemeToggle.tsx';
 import { api } from './lib/api.ts';
 import { LOAD_WARNING_THRESHOLD_PCT } from './lib/etrEstimator.ts';
 import { isActiveJobStatus } from './lib/formatters.ts';
@@ -44,6 +46,7 @@ const NAV_ITEMS: ReadonlyArray<{
 
 export default function App() {
   const store = useConsoleStore();
+  const { theme, toggleTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<NavTab>('queue');
   const [uploadOpen, setUploadOpen] = useState(false);
   const [inspectJobId, setInspectJobId] = useState<string | null>(null);
@@ -83,7 +86,13 @@ export default function App() {
   };
 
   if (store.authStatus && store.authStatus.passcodeRequired && !store.authStatus.authenticated) {
-    return <PasscodeGate onUnlock={store.unlockConsole} />;
+    return (
+      <PasscodeGate
+        onUnlock={store.unlockConsole}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
   }
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
@@ -96,14 +105,14 @@ export default function App() {
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
-      <div className="flex h-14 items-center justify-between border-b border-[#E2E8F0] px-5">
-        <span className="font-display text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap">
+      <div className="flex h-14 items-center justify-between border-b border-[#E2E8F0] px-5 dark:border-[#1E293B]">
+        <span className="font-display text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap dark:text-[#F8FAFC]">
           SubNest
         </span>
         <button
           type="button"
           onClick={() => setMobileNavOpen(false)}
-          className="flex h-8 w-8 items-center justify-center rounded-md text-[#64748B] hover:bg-[#F1F5F9] lg:hidden"
+          className="flex h-8 w-8 items-center justify-center rounded-md text-[#64748B] hover:bg-[#F1F5F9] lg:hidden dark:text-[#94A3B8] dark:hover:bg-[#1E293B]"
           aria-label="Close navigation"
         >
           <X className="h-4 w-4" />
@@ -131,38 +140,52 @@ export default function App() {
               }}
               className={`flex w-full items-center justify-between gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors whitespace-nowrap ${
                 active
-                  ? 'bg-[#EFF6FF] text-[#1D4ED8]'
-                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                  ? 'bg-[#EFF6FF] text-[#1D4ED8] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
+                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#2563EB]' : 'text-[#64748B]'}`} />
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    active
+                      ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                      : 'text-[#64748B] dark:text-[#64748B]'
+                  }`}
+                />
                 {item.label}
               </span>
               {count !== null && count > 0 && (
-                <span className="font-mono text-xs text-[#64748B] tabular-nums">{count}</span>
+                <span className="font-mono text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                  {count}
+                </span>
               )}
             </button>
           );
         })}
       </nav>
 
-      <div className="border-t border-[#E2E8F0] px-5 py-3.5 text-xs text-[#64748B]">
+      <div className="border-t border-[#E2E8F0] px-5 py-3.5 text-xs text-[#64748B] dark:border-[#1E293B] dark:text-[#94A3B8]">
         <div className="flex items-center justify-between">
           <span>Stream</span>
-          <span className={store.wsConnected ? 'font-medium text-[#16A34A]' : 'text-[#D97706]'}>
+          <span
+            className={
+              store.wsConnected
+                ? 'font-medium text-[#16A34A] dark:text-[#4ADE80]'
+                : 'text-[#D97706] dark:text-[#FBBF24]'
+            }
+          >
             {store.wsConnected ? 'Live' : 'Reconnecting'}
           </span>
         </div>
         <div className="mt-1 flex items-center justify-between">
           <span>Inference</span>
-          <span className="font-mono text-[#334155]">Local ONNX</span>
+          <span className="font-mono text-[#334155] dark:text-[#CBD5E1]">Local ONNX</span>
         </div>
         {store.authStatus?.passcodeRequired && (
           <button
             type="button"
             onClick={store.lockConsole}
-            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC]"
+            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
           >
             <Lock className="h-3.5 w-3.5" />
             Lock Console
@@ -173,17 +196,17 @@ export default function App() {
   );
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F1F5F9]">
       {/* Desktop Sidebar (240px) */}
-      <aside className="hidden w-60 shrink-0 border-r border-[#E2E8F0] bg-[#FFFFFF] lg:block">
+      <aside className="hidden w-60 shrink-0 border-r border-[#E2E8F0] bg-[#FFFFFF] lg:block dark:border-[#1E293B] dark:bg-[#0F172A]">
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
       {/* Mobile Sidebar Overlay */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div className="fixed inset-0 bg-[#0F172A]/30" onClick={() => setMobileNavOpen(false)} />
-          <aside className="relative z-10 h-full w-64 border-r border-[#E2E8F0] bg-[#FFFFFF]">
+          <div className="fixed inset-0 bg-[#0F172A]/30 dark:bg-black/60" onClick={() => setMobileNavOpen(false)} />
+          <aside className="relative z-10 h-full w-64 border-r border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
             {sidebarContent}
           </aside>
         </div>
@@ -191,45 +214,56 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Bar Contract: Contextual Breadcrumb on left, 1 Primary CTA on right */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-[#E2E8F0] bg-[#FFFFFF] px-5 lg:px-8">
+        {/* Top Bar Contract: Contextual Breadcrumb on left, Theme Toggle + Primary CTA on right */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-[#E2E8F0] bg-[#FFFFFF] px-5 lg:px-8 dark:border-[#1E293B] dark:bg-[#0F172A]">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-md text-[#475569] hover:bg-[#F1F5F9] lg:hidden"
+              className="flex h-9 w-9 items-center justify-center rounded-md text-[#475569] hover:bg-[#F1F5F9] lg:hidden dark:text-[#94A3B8] dark:hover:bg-[#1E293B]"
               aria-label="Open navigation"
             >
               <Menu className="h-4 w-4" />
             </button>
             <div className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="hidden text-[#64748B] sm:inline whitespace-nowrap">SubNest</span>
-              <span className="hidden text-[#CBD5E1] sm:inline" aria-hidden="true">/</span>
-              <h1 className="truncate font-semibold text-[#0F172A]">{activeNav.breadcrumb}</h1>
+              <span className="hidden text-[#64748B] sm:inline whitespace-nowrap dark:text-[#94A3B8]">
+                SubNest
+              </span>
+              <span className="hidden text-[#CBD5E1] sm:inline dark:text-[#334155]" aria-hidden="true">
+                /
+              </span>
+              <h1 className="truncate font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                {activeNav.breadcrumb}
+              </h1>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setUploadOpen(true)}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B]"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Upload Media
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            <button
+              type="button"
+              onClick={() => setUploadOpen(true)}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Upload Media
+            </button>
+          </div>
         </header>
 
         {/* Prominent High-Load (>85% CPU or Memory) Warning Banner */}
         {highLoadActive && !warningDismissed && (
           <div
             role="alert"
-            className="border-b border-[#F59E0B] bg-[#FFFBEB] px-5 py-2.5 text-[#92400E] lg:px-8"
+            className="border-b border-[#F59E0B] bg-[#FFFBEB] px-5 py-2.5 text-[#92400E] lg:px-8 dark:border-[#B45309] dark:bg-[#451A03]/50 dark:text-[#FDE68A]"
           >
             <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2.5 text-xs">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706]" aria-hidden="true" />
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706] dark:text-[#FBBF24]" aria-hidden="true" />
                 <p className="leading-snug">
-                  <span className="font-semibold text-[#78350F]">High System Load Warning:</span>{' '}
+                  <span className="font-semibold text-[#78350F] dark:text-[#FEF3C7]">
+                    High System Load Warning:
+                  </span>{' '}
                   <span className="font-mono font-medium tabular-nums">
                     {[
                       cpuOverload ? `CPU ${cpuPct}%` : null,
@@ -248,7 +282,7 @@ export default function App() {
                     type="button"
                     onClick={handleBannerToggleQueue}
                     disabled={bannerQueueBusy}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#F59E0B] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#78350F] transition-colors hover:bg-[#FEF3C7] disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#F59E0B] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#78350F] transition-colors hover:bg-[#FEF3C7] disabled:opacity-40 dark:border-[#B45309] dark:bg-[#0F172A] dark:text-[#FDE68A] dark:hover:bg-[#78350F]/40"
                   >
                     {store.settings.queuePaused ? (
                       <>
@@ -266,7 +300,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setWarningDismissed(true)}
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#92400E] transition-colors hover:bg-[#FEF3C7]"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#92400E] transition-colors hover:bg-[#FEF3C7] dark:text-[#FDE68A] dark:hover:bg-[#78350F]/40"
                   aria-label="Dismiss load warning"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -280,9 +314,9 @@ export default function App() {
         <main className="mx-auto w-full max-w-[1200px] flex-1 px-5 py-6 lg:px-8">
           {store.loading ? (
             <div className="space-y-4">
-              <div className="h-24 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]" />
-              <div className="h-52 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]" />
-              <div className="h-48 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]" />
+              <div className="h-24 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]" />
+              <div className="h-52 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]" />
+              <div className="h-48 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]" />
             </div>
           ) : (
             <>
@@ -374,17 +408,17 @@ export default function App() {
               key={toast.id}
               className={`flex items-center justify-between gap-3 rounded-md border px-4 py-3 text-xs shadow-sm ${
                 toast.tone === 'error'
-                  ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                  ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] dark:border-[#7F1D1D] dark:bg-[#450A0A] dark:text-[#FCA5A5]'
                   : toast.tone === 'success'
-                    ? 'border-[#BBF7D0] bg-[#FFFFFF] text-[#0F172A]'
-                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A]'
+                    ? 'border-[#BBF7D0] bg-[#FFFFFF] text-[#0F172A] dark:border-[#166534] dark:bg-[#0F172A] dark:text-[#F1F5F9]'
+                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F1F5F9]'
               }`}
             >
               <span>{toast.message}</span>
               <button
                 type="button"
                 onClick={() => store.dismissToast(toast.id)}
-                className="shrink-0 text-[#64748B] hover:text-[#0F172A]"
+                className="shrink-0 text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
                 aria-label="Dismiss notification"
               >
                 <X className="h-3.5 w-3.5" />

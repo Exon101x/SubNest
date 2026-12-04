@@ -320,13 +320,17 @@ export function BotSetupView({
     <div className="space-y-6">
       {/* 1. Balanced 2-Column Top Band: Bot Connection + Interactive Live Telegram UI Preview */}
       <div className="grid grid-cols-1 items-stretch gap-6 xl:grid-cols-[minmax(0,1fr)_430px]">
-        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] px-5 py-3.5">
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
             <div>
-              <h2 className="text-sm font-semibold text-[#0F172A]">Telegram Bot Connection</h2>
-              <p className="mt-0.5 text-xs text-[#64748B]">
+              <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                Telegram Bot Connection
+              </h2>
+              <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 Direct HTTPS long-polling with server-side{' '}
-                <span className="font-mono text-[#334155]">TELEGRAM_BOT_TOKEN</span>
+                <span className="font-mono text-[#334155] dark:text-[#CBD5E1]">
+                  TELEGRAM_BOT_TOKEN
+                </span>
               </p>
             </div>
 
@@ -336,8 +340,8 @@ export function BotSetupView({
               disabled={!botStatus?.tokenConfigured || togglingBot}
               className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                 botStatus?.running
-                  ? 'border border-[#FECACA] bg-[#FFFFFF] text-[#DC2626] hover:bg-[#FEF2F2]'
-                  : 'bg-[#0F172A] text-white hover:bg-[#1E293B]'
+                  ? 'border border-[#FECACA] bg-[#FFFFFF] text-[#DC2626] hover:bg-[#FEF2F2] dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]'
+                  : 'bg-[#0F172A] text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]'
               }`}
             >
               <Power className="h-3.5 w-3.5" />
@@ -350,72 +354,96 @@ export function BotSetupView({
           </div>
 
           {/* Connection Diagnostics Strip */}
-          <div className="grid grid-cols-2 divide-y divide-[#E2E8F0] border-b border-[#E2E8F0] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <div className="grid grid-cols-2 divide-y divide-[#E2E8F0] border-b border-[#E2E8F0] sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-[#1E293B] dark:border-[#1E293B]">
             <div className="px-5 py-3.5">
-              <p className="text-[11px] font-medium text-[#64748B]">Server Secret</p>
+              <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                Server Secret
+              </p>
               <p
                 className={`mt-1 text-xs font-semibold ${
-                  botStatus?.tokenConfigured ? 'text-[#16A34A]' : 'text-[#D97706]'
+                  botStatus?.tokenConfigured
+                    ? 'text-[#16A34A] dark:text-[#4ADE80]'
+                    : 'text-[#D97706] dark:text-[#FBBF24]'
                 }`}
               >
                 {botStatus?.tokenConfigured ? 'Detected' : 'Not set'}
               </p>
             </div>
             <div className="px-5 py-3.5">
-              <p className="text-[11px] font-medium text-[#64748B]">Polling State</p>
-              <p className="mt-1 text-xs font-semibold text-[#0F172A]">
+              <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                Polling State
+              </p>
+              <p className="mt-1 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                 {botStatus?.running ? 'Active' : 'Stopped'}
               </p>
             </div>
             <div className="px-5 py-3.5">
-              <p className="text-[11px] font-medium text-[#64748B]">Bot Handle</p>
-              <p className="mt-1 truncate font-mono text-xs text-[#0F172A]">
+              <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                Bot Handle
+              </p>
+              <p className="mt-1 truncate font-mono text-xs text-[#0F172A] dark:text-[#F8FAFC]">
                 {botStatus?.username ? `@${botStatus.username}` : '—'}
               </p>
             </div>
             <div className="px-5 py-3.5">
-              <p className="text-[11px] font-medium text-[#64748B]">Last Heartbeat</p>
-              <p className="mt-1 font-mono text-xs text-[#0F172A] tabular-nums">
+              <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                Last Heartbeat
+              </p>
+              <p className="mt-1 font-mono text-xs text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
                 {formatClockTime(botStatus?.lastPollAt)}
               </p>
             </div>
           </div>
 
           {botStatus?.lastError && (
-            <div className="border-b border-[#FECACA] bg-[#FEF2F2] px-5 py-2.5 text-xs text-[#991B1B]">
+            <div className="border-b border-[#FECACA] bg-[#FEF2F2] px-5 py-2.5 text-xs text-[#991B1B] dark:border-[#7F1D1D] dark:bg-[#450A0A]/60 dark:text-[#FCA5A5]">
               {botStatus.lastError}
             </div>
           )}
 
           {/* Setup Instructions & Registered Commands */}
-          <div className="flex flex-1 flex-col justify-between divide-y divide-[#E2E8F0]">
+          <div className="flex flex-1 flex-col justify-between divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
             <div className="px-5 py-4">
-              <p className="text-xs font-semibold text-[#0F172A]">Connecting Your Telegram Bot</p>
-              <ol className="mt-2 space-y-1.5 text-xs text-[#475569]">
+              <p className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                Connecting Your Telegram Bot
+              </p>
+              <ol className="mt-2 space-y-1.5 text-xs text-[#475569] dark:text-[#94A3B8]">
                 <li>
-                  1. Message <span className="font-mono text-[#0F172A]">@BotFather</span> on Telegram and run{' '}
-                  <span className="font-mono text-[#0F172A]">/newbot</span> to create a bot token.
+                  1. Message{' '}
+                  <span className="font-mono text-[#0F172A] dark:text-[#F8FAFC]">@BotFather</span>{' '}
+                  on Telegram and run{' '}
+                  <span className="font-mono text-[#0F172A] dark:text-[#F8FAFC]">/newbot</span> to
+                  create a bot token.
                 </li>
                 <li>
-                  2. Set <span className="font-mono text-[#0F172A]">TELEGRAM_BOT_TOKEN</span> in your server environment secrets (never entered in browser forms).
+                  2. Set{' '}
+                  <span className="font-mono text-[#0F172A] dark:text-[#F8FAFC]">
+                    TELEGRAM_BOT_TOKEN
+                  </span>{' '}
+                  in your server environment secrets (never entered in browser forms).
                 </li>
                 <li>
-                  3. Click <span className="font-medium text-[#0F172A]">Start Polling</span>, then send any video, audio file, or voice note to receive live progress cards and subtitles.
+                  3. Click{' '}
+                  <span className="font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    Start Polling
+                  </span>
+                  , then send any video, audio file, or voice note to receive live progress cards
+                  and subtitles.
                 </li>
               </ol>
             </div>
 
             <div className="px-5 py-4">
-              <p className="mb-2.5 text-xs font-semibold text-[#0F172A]">
+              <p className="mb-2.5 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                 Registered Bot Commands
               </p>
               <div className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
                 {BOT_COMMANDS.map((item) => (
                   <div key={item.cmd} className="flex items-baseline gap-2.5 text-xs">
-                    <span className="w-16 shrink-0 font-mono font-medium text-[#2563EB]">
+                    <span className="w-16 shrink-0 font-mono font-medium text-[#2563EB] dark:text-[#60A5FA]">
                       {item.cmd}
                     </span>
-                    <span className="text-[#475569]">{item.desc}</span>
+                    <span className="text-[#475569] dark:text-[#94A3B8]">{item.desc}</span>
                   </div>
                 ))}
               </div>
@@ -437,18 +465,23 @@ export function BotSetupView({
       </div>
 
       {/* 2. Engine Defaults, Multi-Task Pool & Privacy Rules */}
-      <form onSubmit={handleSaveSettings} className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+      <form
+        onSubmit={handleSaveSettings}
+        className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
           <div>
             <div className="flex flex-wrap items-baseline gap-2.5">
-              <h2 className="text-sm font-semibold text-[#0F172A]">
+              <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                 Engine Defaults &amp; Privacy Rules
               </h2>
               {isDirty && (
-                <span className="text-xs font-medium text-[#D97706]">Unsaved changes</span>
+                <span className="text-xs font-medium text-[#D97706] dark:text-[#FBBF24]">
+                  Unsaved changes
+                </span>
               )}
             </div>
-            <p className="mt-0.5 text-xs text-[#64748B]">
+            <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
               Applied to new Telegram chats unless overridden via /format or /model
             </p>
           </div>
@@ -459,7 +492,7 @@ export function BotSetupView({
                 type="button"
                 onClick={handleResetDraft}
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reset
@@ -468,10 +501,10 @@ export function BotSetupView({
             <button
               type="submit"
               disabled={saving || !isDirty}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                 isDirty
-                  ? 'bg-[#2563EB] hover:bg-[#1D4ED8]'
-                  : 'bg-[#0F172A] hover:bg-[#1E293B]'
+                  ? 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                  : 'bg-[#0F172A] text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]'
               }`}
             >
               <Save className="h-3.5 w-3.5" />
@@ -483,14 +516,17 @@ export function BotSetupView({
         <div className="space-y-5 px-5 py-5">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label htmlFor="cfg-model" className="mb-1.5 block text-xs font-medium text-[#334155]">
+              <label
+                htmlFor="cfg-model"
+                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+              >
                 Default Whisper Model
               </label>
               <select
                 id="cfg-model"
                 value={defaultModel}
                 onChange={(e) => setDefaultModel(e.target.value as WhisperModelId)}
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
               >
                 <optgroup label="Standard (Fast & Balanced)">
                   {standardModels.map((m) => (
@@ -510,14 +546,17 @@ export function BotSetupView({
             </div>
 
             <div>
-              <label htmlFor="cfg-lang" className="mb-1.5 block text-xs font-medium text-[#334155]">
+              <label
+                htmlFor="cfg-lang"
+                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+              >
                 Default Language
               </label>
               <select
                 id="cfg-lang"
                 value={defaultLanguage}
                 onChange={(e) => setDefaultLanguage(e.target.value)}
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
               >
                 {SUPPORTED_LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -528,7 +567,10 @@ export function BotSetupView({
             </div>
 
             <div>
-              <label htmlFor="cfg-duration" className="mb-1.5 block text-xs font-medium text-[#334155]">
+              <label
+                htmlFor="cfg-duration"
+                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+              >
                 Max Media Duration (Minutes)
               </label>
               <input
@@ -538,13 +580,13 @@ export function BotSetupView({
                 max={180}
                 value={maxDurationMinutes}
                 onChange={(e) => setMaxDurationMinutes(Number(e.target.value) || 30)}
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
               />
             </div>
           </div>
 
           <div>
-            <span className="mb-2 block text-xs font-medium text-[#334155]">
+            <span className="mb-2 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
               Default Subtitle Output Formats
             </span>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -557,8 +599,8 @@ export function BotSetupView({
                     onClick={() => toggleFormat(fmt)}
                     className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
                       active
-                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                        : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC]'
+                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
+                        : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
                     }`}
                   >
                     <span className="whitespace-nowrap">{FORMAT_META[fmt].shortLabel}</span>
@@ -570,7 +612,10 @@ export function BotSetupView({
           </div>
 
           <div>
-            <label htmlFor="cfg-chats" className="mb-1.5 block text-xs font-medium text-[#334155]">
+            <label
+              htmlFor="cfg-chats"
+              className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+            >
               Allowed Telegram Chat IDs (Optional Allowlist)
             </label>
             <input
@@ -579,27 +624,27 @@ export function BotSetupView({
               value={allowedChatsText}
               onChange={(e) => setAllowedChatsText(e.target.value)}
               placeholder="Leave empty to allow all chats, or enter comma-separated IDs (e.g. 123456789, -100987654)"
-              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
             />
           </div>
 
           {/* Multi-Task Engine Concurrency, Retries & Backpressure */}
-          <div className="border-t border-[#E2E8F0] pt-5">
+          <div className="border-t border-[#E2E8F0] pt-5 dark:border-[#1E293B]">
             <div className="mb-3">
-              <h3 className="text-xs font-semibold text-[#0F172A]">
+              <h3 className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                 Multi-Task Pool, Retries &amp; Backpressure
               </h3>
-              <p className="mt-0.5 text-xs text-[#64748B]">
+              <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 Controls live worker slot count, exponential-backoff retries, fair queue limits, and host memory throttling
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <div>
-                <span className="mb-1.5 block text-xs font-medium text-[#334155]">
+                <span className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
                   Worker Slots
                 </span>
-                <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1">
+                <div className="flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
                   {[1, 2, 3, 4].map((n) => (
                     <button
                       key={n}
@@ -607,8 +652,8 @@ export function BotSetupView({
                       onClick={() => setMaxConcurrentJobs(n)}
                       className={`flex-1 rounded py-1 font-mono text-xs font-medium tabular-nums transition-colors ${
                         maxConcurrentJobs === n
-                          ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs'
-                          : 'text-[#475569] hover:text-[#0F172A]'
+                          ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                          : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
                       }`}
                     >
                       {n}
@@ -618,7 +663,10 @@ export function BotSetupView({
               </div>
 
               <div>
-                <label htmlFor="cfg-retries" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                <label
+                  htmlFor="cfg-retries"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
                   Auto-Retries (0–5)
                 </label>
                 <input
@@ -627,13 +675,18 @@ export function BotSetupView({
                   min={0}
                   max={5}
                   value={maxRetries}
-                  onChange={(e) => setMaxRetries(Math.min(5, Math.max(0, Number(e.target.value) || 0)))}
-                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                  onChange={(e) =>
+                    setMaxRetries(Math.min(5, Math.max(0, Number(e.target.value) || 0)))
+                  }
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                 />
               </div>
 
               <div>
-                <label htmlFor="cfg-qdepth" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                <label
+                  htmlFor="cfg-qdepth"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
                   Max Queue Depth
                 </label>
                 <input
@@ -643,12 +696,15 @@ export function BotSetupView({
                   max={200}
                   value={maxQueueDepth}
                   onChange={(e) => setMaxQueueDepth(Number(e.target.value) || 50)}
-                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                 />
               </div>
 
               <div>
-                <label htmlFor="cfg-perchat" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                <label
+                  htmlFor="cfg-perchat"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
                   Max Pending / Chat
                 </label>
                 <input
@@ -658,12 +714,15 @@ export function BotSetupView({
                   max={20}
                   value={maxQueuedPerChat}
                   onChange={(e) => setMaxQueuedPerChat(Number(e.target.value) || 5)}
-                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                 />
               </div>
 
               <div>
-                <label htmlFor="cfg-memguard" className="mb-1.5 block text-xs font-medium text-[#334155]">
+                <label
+                  htmlFor="cfg-memguard"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
                   Memory Guard (%)
                 </label>
                 <input
@@ -673,18 +732,18 @@ export function BotSetupView({
                   max={95}
                   value={memoryGuardThresholdPct}
                   onChange={(e) => setMemoryGuardThresholdPct(Number(e.target.value) || 85)}
-                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                  className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                 />
               </div>
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-4 border-t border-[#E2E8F0] pt-4">
+          <div className="flex items-center justify-between gap-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
             <div>
-              <p className="text-sm font-medium text-[#0F172A]">
+              <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
                 Auto-delete raw source media after processing
               </p>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
                 Immediately purges uploaded/downloaded audio and video files once subtitles are rendered. Disable only if you want to re-run jobs with different models.
               </p>
             </div>
@@ -694,7 +753,7 @@ export function BotSetupView({
               aria-checked={autoDeleteSourceMedia}
               onClick={() => setAutoDeleteSourceMedia((v) => !v)}
               className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-                autoDeleteSourceMedia ? 'bg-[#2563EB]' : 'bg-[#CBD5E1]'
+                autoDeleteSourceMedia ? 'bg-[#2563EB]' : 'bg-[#CBD5E1] dark:bg-[#334155]'
               }`}
             >
               <span
@@ -709,11 +768,13 @@ export function BotSetupView({
 
       {/* 3. Local Whisper Models Cache + Console Protection */}
       <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
             <div>
-              <h2 className="text-sm font-semibold text-[#0F172A]">Local Whisper ONNX Models</h2>
-              <p className="mt-0.5 text-xs text-[#64748B]">
+              <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                Local Whisper ONNX Models
+              </h2>
+              <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 Standard, high-scale, and custom ONNX models cached locally · FFmpeg{' '}
                 {diagnostics?.ffmpegVersion ?? 'unavailable'} · {diagnostics?.cpuCount ?? 0} cores
               </p>
@@ -723,8 +784,8 @@ export function BotSetupView({
               onClick={() => setAddModelOpen((v) => !v)}
               className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                 addModelOpen
-                  ? 'border border-[#CBD5E1] bg-[#F8FAFC] text-[#334155] hover:bg-[#F1F5F9]'
-                  : 'bg-[#0F172A] text-white hover:bg-[#1E293B]'
+                  ? 'border border-[#CBD5E1] bg-[#F8FAFC] text-[#334155] hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
+                  : 'bg-[#0F172A] text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]'
               }`}
             >
               {addModelOpen ? (
@@ -744,13 +805,13 @@ export function BotSetupView({
           {addModelOpen && (
             <form
               onSubmit={handleAddCustomModel}
-              className="space-y-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-4"
+              className="space-y-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-4 dark:border-[#1E293B] dark:bg-[#0B1120]"
             >
               <div>
-                <p className="text-xs font-semibold text-[#0F172A]">
+                <p className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                   Register Custom High-Scale Hugging Face ONNX Whisper Model
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#64748B]">
+                <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                   Pick a verified high-scale template below or enter any compatible ONNX Whisper repository slug (Transformers.js format).
                 </p>
                 <div className="mt-2.5 flex flex-wrap gap-2">
@@ -760,10 +821,10 @@ export function BotSetupView({
                       type="button"
                       onClick={() => handleApplyModelTemplate(tpl)}
                       title={tpl.note}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:border-[#2563EB] hover:text-[#1D4ED8]"
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:border-[#2563EB] hover:text-[#1D4ED8] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:border-[#60A5FA] dark:hover:text-[#93C5FD]"
                     >
                       <span>{tpl.label}</span>
-                      <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                      <span className="font-mono text-[10px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
                         {tpl.dtype.toUpperCase()} · ~{tpl.approxSizeMb} MB
                       </span>
                     </button>
@@ -775,7 +836,7 @@ export function BotSetupView({
                 <div>
                   <label
                     htmlFor="custom-repo-id"
-                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                    className="mb-1 block text-[11px] font-medium text-[#334155] dark:text-[#CBD5E1]"
                   >
                     Hugging Face ONNX Repo ID
                   </label>
@@ -786,13 +847,13 @@ export function BotSetupView({
                     value={customRepoId}
                     onChange={(e) => setCustomRepoId(e.target.value)}
                     placeholder="onnx-community/whisper-large-v3-ONNX"
-                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="custom-model-label"
-                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                    className="mb-1 block text-[11px] font-medium text-[#334155] dark:text-[#CBD5E1]"
                   >
                     Display Name
                   </label>
@@ -803,7 +864,7 @@ export function BotSetupView({
                     value={customLabel}
                     onChange={(e) => setCustomLabel(e.target.value)}
                     placeholder="Whisper Large v3 (Full Flagship)"
-                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
                   />
                 </div>
               </div>
@@ -812,7 +873,7 @@ export function BotSetupView({
                 <div>
                   <label
                     htmlFor="custom-dtype"
-                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                    className="mb-1 block text-[11px] font-medium text-[#334155] dark:text-[#CBD5E1]"
                   >
                     Quantization
                   </label>
@@ -820,7 +881,7 @@ export function BotSetupView({
                     id="custom-dtype"
                     value={customDtype}
                     onChange={(e) => setCustomDtype(e.target.value as WhisperQuantization)}
-                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                   >
                     <option value="q8">q8 (Balanced 8-bit)</option>
                     <option value="q4">q4 (Compact 4-bit · Large)</option>
@@ -830,7 +891,7 @@ export function BotSetupView({
                 <div>
                   <label
                     htmlFor="custom-size-mb"
-                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                    className="mb-1 block text-[11px] font-medium text-[#334155] dark:text-[#CBD5E1]"
                   >
                     Est. Disk Size (MB)
                   </label>
@@ -841,13 +902,13 @@ export function BotSetupView({
                     max={12000}
                     value={customSizeMb}
                     onChange={(e) => setCustomSizeMb(Number(e.target.value) || 750)}
-                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="custom-ram-gb"
-                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                    className="mb-1 block text-[11px] font-medium text-[#334155] dark:text-[#CBD5E1]"
                   >
                     Min RAM (GB)
                   </label>
@@ -859,13 +920,13 @@ export function BotSetupView({
                     max={64}
                     value={customMinRamGb}
                     onChange={(e) => setCustomMinRamGb(Number(e.target.value) || 3)}
-                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                   />
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <span className="text-[11px] text-[#64748B]">
+                <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                   High-scale models appear immediately in Bot Setup, Upload Drawer, and Telegram /model.
                 </span>
                 <button
@@ -880,7 +941,7 @@ export function BotSetupView({
             </form>
           )}
 
-          <div className="flex-1 divide-y divide-[#E2E8F0]">
+          <div className="flex-1 divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
             {(diagnostics?.models ?? []).map((model) => {
               const isWorking = model.loading || preloadingModel === model.id;
               const isRemoving = removingModelId === model.id;
@@ -891,21 +952,31 @@ export function BotSetupView({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2">
-                      <p className="text-sm font-medium text-[#0F172A]">{model.label}</p>
+                      <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                        {model.label}
+                      </p>
                       {model.tier === 'high-scale' && (
                         <>
-                          <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
-                          <span className="text-[11px] font-medium text-[#2563EB]">High-Scale</span>
+                          <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                            High-Scale
+                          </span>
                         </>
                       )}
                       {model.tier === 'custom' && (
                         <>
-                          <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
-                          <span className="text-[11px] font-medium text-[#7C3AED]">Custom ONNX</span>
+                          <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[11px] font-medium text-[#7C3AED] dark:text-[#A78BFA]">
+                            Custom ONNX
+                          </span>
                         </>
                       )}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B]">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
                       <span className="font-mono">{model.repoId}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono uppercase tabular-nums">{model.dtype}</span>
@@ -917,10 +988,10 @@ export function BotSetupView({
                       <span
                         className={`font-medium ${
                           model.cached
-                            ? 'text-[#16A34A]'
+                            ? 'text-[#16A34A] dark:text-[#4ADE80]'
                             : isWorking
-                              ? 'text-[#2563EB]'
-                              : 'text-[#64748B]'
+                              ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                              : 'text-[#64748B] dark:text-[#94A3B8]'
                         }`}
                       >
                         {model.cached
@@ -931,12 +1002,14 @@ export function BotSetupView({
                       </span>
                     </div>
                     {model.lastError && !isWorking && (
-                      <p className="mt-1 text-[11px] text-[#DC2626]">{model.lastError}</p>
+                      <p className="mt-1 text-[11px] text-[#DC2626] dark:text-[#F87171]">
+                        {model.lastError}
+                      </p>
                     )}
                     {isWorking && model.downloadProgress !== null && (
-                      <div className="mt-2 h-1.5 w-56 overflow-hidden rounded-full bg-[#E2E8F0]">
+                      <div className="mt-2 h-1.5 w-56 overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
                         <div
-                          className="h-full bg-[#2563EB] transition-[width] duration-200"
+                          className="h-full bg-[#2563EB] transition-[width] duration-200 dark:bg-[#3B82F6]"
                           style={{ width: `${model.downloadProgress}%` }}
                         />
                       </div>
@@ -948,9 +1021,9 @@ export function BotSetupView({
                       type="button"
                       onClick={() => handlePreloadModel(model.id)}
                       disabled={isWorking || isRemoving}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                     >
-                      <DownloadCloud className="h-3.5 w-3.5 text-[#475569]" />
+                      <DownloadCloud className="h-3.5 w-3.5 text-[#475569] dark:text-[#94A3B8]" />
                       {model.cached ? 'Verify / Warm' : isWorking ? 'Downloading...' : 'Preload'}
                     </button>
                     {!model.builtIn && (
@@ -959,7 +1032,7 @@ export function BotSetupView({
                         onClick={() => handleRemoveCustomModel(model.id, model.label)}
                         disabled={isWorking || isRemoving}
                         aria-label={`Remove ${model.label}`}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         Remove
@@ -972,13 +1045,15 @@ export function BotSetupView({
           </div>
         </section>
 
-        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]">
-          <div className="border-b border-[#E2E8F0] px-5 py-3.5">
+        <section className="flex h-full flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#1E293B]">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-[#0F172A]" />
-              <h2 className="text-sm font-semibold text-[#0F172A]">Administrator Console Protection</h2>
+              <ShieldCheck className="h-4 w-4 text-[#0F172A] dark:text-[#F8FAFC]" />
+              <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                Administrator Console Protection
+              </h2>
             </div>
-            <p className="mt-0.5 text-xs text-[#64748B]">
+            <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
               Protect queue controls and subtitle history with a server-verified passcode
             </p>
           </div>
@@ -986,19 +1061,27 @@ export function BotSetupView({
           <div className="flex flex-1 flex-col justify-center px-5 py-4">
             {diagnostics?.passcodeFromEnv ? (
               <div className="space-y-1.5">
-                <p className="text-xs font-medium text-[#16A34A]">
+                <p className="text-xs font-medium text-[#16A34A] dark:text-[#4ADE80]">
                   Server Environment Protection Active
                 </p>
-                <p className="text-xs text-[#475569]">
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
                   Console access is enforced by the{' '}
-                  <span className="font-mono text-[#0F172A]">ADMIN_PASSCODE</span> server secret with per-IP login rate limiting.
+                  <span className="font-mono text-[#0F172A] dark:text-[#F8FAFC]">
+                    ADMIN_PASSCODE
+                  </span>{' '}
+                  server secret with per-IP login rate limiting.
                 </p>
               </div>
             ) : (
               <div className="space-y-3">
                 <div>
-                  <label htmlFor="console-passcode" className="mb-1.5 block text-xs font-medium text-[#334155]">
-                    {diagnostics?.passcodeEnabled ? 'Rotate Local Admin Passcode' : 'Enable Local Admin Passcode (Optional)'}
+                  <label
+                    htmlFor="console-passcode"
+                    className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                  >
+                    {diagnostics?.passcodeEnabled
+                      ? 'Rotate Local Admin Passcode'
+                      : 'Enable Local Admin Passcode (Optional)'}
                   </label>
                   <input
                     id="console-passcode"
@@ -1006,7 +1089,7 @@ export function BotSetupView({
                     value={newPasscode}
                     onChange={(e) => setNewPasscode(e.target.value)}
                     placeholder="Minimum 4 characters (stored salted hash)"
-                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1014,7 +1097,7 @@ export function BotSetupView({
                     type="button"
                     disabled={savingPasscode || newPasscode.trim().length < 4}
                     onClick={() => handleSetPasscode(newPasscode)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:opacity-40 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
                   >
                     <Lock className="h-3.5 w-3.5" />
                     {diagnostics?.passcodeEnabled ? 'Update Passcode' : 'Enable Lock'}
@@ -1024,7 +1107,7 @@ export function BotSetupView({
                       type="button"
                       disabled={savingPasscode}
                       onClick={() => handleSetPasscode(null)}
-                      className="whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                      className="whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                     >
                       Disable Lock
                     </button>
