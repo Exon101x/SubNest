@@ -220,6 +220,7 @@ function validateDocsAndAssets(): void {
     'scripts/setup.ps1',
     'scripts/start.sh',
     'scripts/start.ps1',
+    'docs/assets/subnest-banner.jpg',
     'docs/screenshots/device-mobile.jpg',
     'docs/screenshots/device-tablet.jpg',
     'docs/screenshots/device-desktop.jpg',

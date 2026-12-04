@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/subnest-banner.jpg" alt="SubNest — Local Whisper ONNX, FFmpeg & Telegram Bot" width="760" />
+</p>
+
 # Complete Setup Guide From Scratch
 
 A step-by-step zero-to-running handbook for installing, configuring, verifying, and using **SubNest** on a brand-new machine—whether you are on **Windows**, **macOS**, **Linux / WSL2 / Raspberry Pi**, **Docker**, or trying it free in the cloud on **Google Colab / Kaggle**.

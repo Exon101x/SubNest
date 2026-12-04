@@ -1,5 +1,9 @@
 <div align="center">
 
+<p align="center">
+  <img src="./docs/assets/subnest-banner.jpg" alt="SubNest — Local Whisper ONNX, FFmpeg & Telegram Bot Banner" width="840" />
+</p>
+
 # SubNest
 
 **100% Local On-Device Whisper ONNX + FFmpeg Subtitle Generator & Telegram Bot**
