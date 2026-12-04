@@ -7,6 +7,7 @@ import type {
   BotSettings,
   ChatPreferences,
   JobRecord,
+  SubtitleSegment,
 } from '../src/shared/types.ts';
 import {
   DEFAULT_SUBTITLE_STYLE,
@@ -14,13 +15,17 @@ import {
 } from '../src/shared/subtitleStyles.ts';
 import { sanitizeCustomModels } from '../src/shared/whisperModels.ts';
 
-export const DATA_ROOT = path.resolve(process.cwd(), '.sublocal-data');
+export const DATA_ROOT = process.env.SUBNEST_DATA_DIR?.trim()
+  ? path.resolve(process.env.SUBNEST_DATA_DIR.trim())
+  : path.resolve(process.cwd(), '.sublocal-data');
 export const UPLOADS_DIR = path.join(DATA_ROOT, 'uploads');
 export const OUTPUTS_DIR = path.join(DATA_ROOT, 'outputs');
+export const TMP_DIR = path.join(DATA_ROOT, 'tmp');
 const STATE_FILE = path.join(DATA_ROOT, 'state.json');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+fs.mkdirSync(TMP_DIR, { recursive: true });
 
 export interface PersistedState {
   jobs: JobRecord[];
@@ -40,7 +45,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
   customModels: [],
   allowedChatIds: [],
   autoDeleteSourceMedia: true,
-  maxDurationMinutes: 30,
+  maxDurationMinutes: 60,
   queuePaused: false,
   maxConcurrentJobs: 2,
   maxRetries: 2,
@@ -72,6 +77,88 @@ export function getJobOutputDir(jobId: string): string {
     throw new Error('Invalid job identifier');
   }
   return assertPathInside(OUTPUTS_DIR, path.join(OUTPUTS_DIR, jobId));
+}
+
+export function getJobTempPath(jobId: string, suffix: string): string {
+  if (!/^[a-zA-Z0-9_-]{4,64}$/.test(jobId)) {
+    throw new Error('Invalid job identifier');
+  }
+  const safeSuffix = suffix.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+  return assertPathInside(TMP_DIR, path.join(TMP_DIR, `${jobId}_${safeSuffix}`));
+}
+
+/**
+ * Externalizes heavy subtitle segment arrays out of state.json into per-job
+ * files under outputs/<jobId>/segments.json so state persistence stays tiny
+ * and fast even with hundreds of multi-hour transcription jobs.
+ */
+export async function saveJobSegments(jobId: string, segments: SubtitleSegment[]): Promise<void> {
+  const outDir = getJobOutputDir(jobId);
+  await fsp.mkdir(outDir, { recursive: true });
+  const targetPath = assertPathInside(outDir, path.join(outDir, 'segments.json'));
+  const tmpPath = `${targetPath}.${process.pid}.tmp`;
+  await fsp.writeFile(tmpPath, JSON.stringify(segments), 'utf8');
+  await fsp.rename(tmpPath, targetPath);
+}
+
+export function loadJobSegmentsSync(jobId: string): SubtitleSegment[] | null {
+  try {
+    const outDir = getJobOutputDir(jobId);
+    const targetPath = assertPathInside(outDir, path.join(outDir, 'segments.json'));
+    if (!fs.existsSync(targetPath)) return null;
+    const raw = fs.readFileSync(targetPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SubtitleSegment[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes orphaned temporary PCM / checkpoint files whose jobs are no longer
+ * queued or active (e.g. after an abrupt kill or crash).
+ */
+export async function cleanupStaleTempFiles(activeJobIds: ReadonlySet<string>): Promise<number> {
+  let removed = 0;
+  try {
+    const entries = await fsp.readdir(TMP_DIR);
+    for (const entry of entries) {
+      const fullPath = assertPathInside(TMP_DIR, path.join(TMP_DIR, entry));
+      // Keep checkpoint files for jobs still queued/active so they can resume
+      const belongsToActive = Array.from(activeJobIds).some((id) => entry.startsWith(`${id}_`));
+      if (belongsToActive && entry.endsWith('.ckpt.jsonl')) {
+        continue;
+      }
+      try {
+        await fsp.unlink(fullPath);
+        removed += 1;
+      } catch {
+        // Ignore individual removal errors
+      }
+    }
+  } catch {
+    // Ignore missing tmp directory
+  }
+  return removed;
+}
+
+export async function cleanupJobTempFiles(jobId: string, keepCheckpoint = false): Promise<void> {
+  try {
+    const entries = await fsp.readdir(TMP_DIR);
+    const prefix = `${jobId}_`;
+    for (const entry of entries) {
+      if (!entry.startsWith(prefix)) continue;
+      if (keepCheckpoint && entry.endsWith('.ckpt.jsonl')) continue;
+      const fullPath = assertPathInside(TMP_DIR, path.join(TMP_DIR, entry));
+      try {
+        await fsp.unlink(fullPath);
+      } catch {
+        // Ignore
+      }
+    }
+  } catch {
+    // Ignore
+  }
 }
 
 export function loadPersistedState(): { state: PersistedState; recoveredCount: number } {
@@ -132,8 +219,23 @@ export function loadPersistedState(): { state: PersistedState; recoveredCount: n
 
     const jobs: JobRecord[] = Array.isArray(parsed.jobs)
       ? parsed.jobs.map((rawJob) => {
+          // Migrate legacy inline segments out of state.json into per-job segments.json
+          if (Array.isArray(rawJob.segments) && rawJob.segments.length > 0 && rawJob.id) {
+            try {
+              const outDir = getJobOutputDir(rawJob.id);
+              fs.mkdirSync(outDir, { recursive: true });
+              const segPath = assertPathInside(outDir, path.join(outDir, 'segments.json'));
+              if (!fs.existsSync(segPath)) {
+                fs.writeFileSync(segPath, JSON.stringify(rawJob.segments), 'utf8');
+              }
+            } catch {
+              // Ignore migration failure
+            }
+          }
+
+          const { segments: _migratedSegments, ...restJob } = rawJob;
           const baseJob: JobRecord = {
-            ...rawJob,
+            ...restJob,
             workerSlot: null,
             attemptCount: typeof rawJob.attemptCount === 'number' ? rawJob.attemptCount : 0,
             maxAttempts:
@@ -205,7 +307,12 @@ export function loadPersistedState(): { state: PersistedState; recoveredCount: n
 }
 
 function serializeState(state: PersistedState): string {
-  const retainedJobs = state.jobs.slice(0, 250);
+  // Never inline heavy segment arrays inside state.json — they live in outputs/<jobId>/segments.json
+  const retainedJobs = state.jobs.slice(0, 250).map((job) => {
+    if (!job.segments) return job;
+    const { segments: _omitted, ...compact } = job;
+    return compact;
+  });
   const retainedIds = new Set(retainedJobs.map((j) => j.id));
   const prunedPaths: Record<string, string> = {};
   for (const [id, p] of Object.entries(state.sourcePaths)) {
@@ -227,22 +334,43 @@ function serializeState(state: PersistedState): string {
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
+let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let latestPendingState: PersistedState | null = null;
 
+/**
+ * Coalesces rapid state mutations into a single atomic disk write every ~250ms,
+ * preventing JSON serialization and disk I/O storms during heavy multi-job runs.
+ */
 export function savePersistedState(state: PersistedState): void {
-  const snapshot = serializeState(state);
+  latestPendingState = state;
+  if (pendingSaveTimer) return;
 
-  writeQueue = writeQueue
-    .then(async () => {
-      const tmpPath = `${STATE_FILE}.${process.pid}.${Date.now()}.tmp`;
-      await fsp.writeFile(tmpPath, snapshot, 'utf8');
-      await fsp.rename(tmpPath, STATE_FILE);
-    })
-    .catch(() => {
-      // Ignore transient disk flush errors
-    });
+  pendingSaveTimer = setTimeout(() => {
+    pendingSaveTimer = null;
+    const toFlush = latestPendingState;
+    latestPendingState = null;
+    if (!toFlush) return;
+
+    const snapshot = serializeState(toFlush);
+    writeQueue = writeQueue
+      .then(async () => {
+        const tmpPath = `${STATE_FILE}.${process.pid}.${Date.now()}.tmp`;
+        await fsp.writeFile(tmpPath, snapshot, 'utf8');
+        await fsp.rename(tmpPath, STATE_FILE);
+      })
+      .catch(() => {
+        // Ignore transient disk flush errors
+      });
+  }, 250);
 }
 
 export function flushPersistedStateSync(state: PersistedState): void {
+  if (pendingSaveTimer) {
+    clearTimeout(pendingSaveTimer);
+    pendingSaveTimer = null;
+  }
+  latestPendingState = null;
+
   try {
     const snapshot = serializeState(state);
     const tmpPath = `${STATE_FILE}.${process.pid}.shutdown.tmp`;

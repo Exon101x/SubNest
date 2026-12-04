@@ -3,8 +3,11 @@ build/
 dist/
 coverage/
 .DS_Store
+Thumbs.db
 *.log
 .env*
 !.env.example
 .sublocal-data/
 .whisper-cache/
+.ipynb_checkpoints/
+.cloudflared/

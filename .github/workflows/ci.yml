@@ -1,0 +1,84 @@
+name: SubNest CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Build & Validate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: Validate Colab & Kaggle notebooks JSON
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            for (const f of ['notebooks/SubNest_Google_Colab.ipynb', 'notebooks/SubNest_Kaggle.ipynb']) {
+              const nb = JSON.parse(fs.readFileSync(f, 'utf8'));
+              if (nb.nbformat !== 4 || !Array.isArray(nb.cells) || nb.cells.length < 5) {
+                throw new Error('Invalid notebook structure: ' + f);
+              }
+              console.log('Validated', f, 'with', nb.cells.length, 'cells');
+            }
+          "
+
+      - name: Validate Telegram UI callback byte limits
+        shell: bash
+        run: |
+          npx tsx -e "(async () => {
+            const ui = await import('./server/telegramUi.ts');
+            const { DEFAULT_SUBTITLE_STYLE } = await import('./src/shared/subtitleStyles.ts');
+            const prefs = {
+              model: 'whisper-small',
+              language: 'auto',
+              formats: ['srt', 'vtt', 'ass'],
+              subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+              updatedAt: new Date().toISOString(),
+            };
+            const cards = [
+              ui.buildStartCard(prefs, false),
+              ui.buildFormatCard(prefs),
+              ui.buildModelCard(prefs, [], 'models'),
+              ui.buildModelCard(prefs, [], 'languages'),
+              ui.buildStyleCard(prefs, 'presets'),
+              ui.buildStyleCard(prefs, 'type'),
+              ui.buildStyleCard(prefs, 'position'),
+              ui.buildStyleCard(prefs, 'colors'),
+              ui.buildHelpCard(false, 60),
+            ];
+            for (const c of cards) {
+              for (const row of c.replyMarkup.inline_keyboard || []) {
+                for (const btn of row) {
+                  if (Buffer.byteLength(btn.callback_data, 'utf8') > 64) {
+                    throw new Error('Callback exceeds 64 bytes: ' + btn.callback_data);
+                  }
+                }
+              }
+            }
+            console.log('Telegram UI callbacks validated.');
+          })()"

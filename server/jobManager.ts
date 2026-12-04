@@ -28,6 +28,7 @@ import {
 } from '../src/shared/whisperModels.ts';
 import {
   AsyncSemaphore,
+  computeFfmpegThreadBudget,
   computeRetryBackoffMs,
   isTransientError,
   QueueCapacityError,
@@ -37,20 +38,26 @@ import {
 import {
   burnSubtitlesIntoVideo,
   checkMediaTools,
-  extractAudioPcm16k,
+  extractAudioToPcmFile,
   probeMedia,
 } from './mediaProcessor.ts';
 import {
   assertPathInside,
+  cleanupJobTempFiles,
+  cleanupStaleTempFiles,
   flushPersistedStateSync,
   getJobOutputDir,
+  getJobTempPath,
   hashPasscode,
+  loadJobSegmentsSync,
   loadPersistedState,
   OUTPUTS_DIR,
   safeRemoveFile,
   safeRemoveJobOutputs,
   sanitizeFileName,
+  saveJobSegments,
   savePersistedState,
+  TMP_DIR,
   UPLOADS_DIR,
   verifyPasscodeHash,
   verifyPlainPasscodeTimingSafe,
@@ -67,10 +74,12 @@ import {
 } from './telegramUi.ts';
 import {
   ensureWhisperModel,
+  evictIdleWhisperModels,
   getModelStatuses,
+  getWhisperModelDefinition,
   isRegisteredWhisperModel,
   syncCustomWhisperModels,
-  transcribePcm16k,
+  transcribePcmFile,
 } from './whisperEngine.ts';
 
 const VALID_FORMATS: SubtitleFormat[] = ['srt', 'vtt', 'ass', 'txt', 'json', 'burned_mp4'];
@@ -127,7 +136,22 @@ export class JobManager {
       getChatPreferences: (chatId) => this.getChatPreferences(chatId),
       updateChatPreferences: (chatId, updater) => this.updateChatPreferences(chatId, updater),
       getJobsForChat: (chatId) => this.state.jobs.filter((j) => j.chatId === chatId),
+      getChatJobById: (chatId, jobId) =>
+        this.state.jobs.find((j) => j.id === jobId && j.chatId === chatId) ?? null,
       getQueueDepth: () => this.state.jobs.filter((j) => j.status === 'queued').length,
+      canRetryChatJob: (chatId, jobId) => {
+        const target = this.state.jobs.find((j) => j.id === jobId && j.chatId === chatId);
+        if (!target || this.isPendingOrActive(target.status)) return false;
+        const src = this.state.sourcePaths[jobId];
+        return Boolean(src && fs.existsSync(src));
+      },
+      canReburnChatJob: (chatId, jobId) => {
+        const target = this.state.jobs.find((j) => j.id === jobId && j.chatId === chatId);
+        if (!target || target.status !== 'completed' || target.mediaType !== 'video') return false;
+        if (!this.mediaTools.ffmpegAvailable) return false;
+        const src = this.state.sourcePaths[jobId];
+        return Boolean(src && fs.existsSync(src));
+      },
       enqueueTelegramJob: (params) =>
         this.enqueueJob({
           source: 'telegram',
@@ -158,6 +182,45 @@ export class JobManager {
         if (!target) return null;
         return this.cancelJob(target.id);
       },
+      retryChatJobById: (chatId, jobId, statusMessageId) => {
+        const target = this.state.jobs.find((j) => j.id === jobId && j.chatId === chatId);
+        if (!target) return { job: null, error: 'Job record not found for this chat.' };
+        const chatPrefs = this.getChatPreferences(chatId);
+        return this.retryJob(jobId, {
+          model: chatPrefs.model,
+          language: chatPrefs.language,
+          requestedFormats: chatPrefs.formats,
+          telegramMessageId: statusMessageId,
+        });
+      },
+      restyleChatJobById: async (chatId, jobId, styleOverride, reburnMp4) => {
+        const target = this.state.jobs.find((j) => j.id === jobId && j.chatId === chatId);
+        if (!target) return { job: null, error: 'Job record not found for this chat.' };
+        const res = await this.restyleJob(jobId, styleOverride, reburnMp4);
+        if (!res.job) return res;
+
+        const outDir = getJobOutputDir(jobId);
+        const formatsToDeliver: SubtitleFormat[] = reburnMp4
+          ? ['srt', 'vtt', 'ass', 'burned_mp4']
+          : ['srt', 'vtt', 'ass'];
+
+        await this.deliveryGate.run(async () => {
+          for (const fmt of formatsToDeliver) {
+            const out = res.job!.outputs.find((o) => o.format === fmt);
+            if (!out) continue;
+            const fullPath = assertPathInside(OUTPUTS_DIR, path.join(outDir, out.fileName));
+            await this.telegramBot.sendLocalFile(
+              chatId,
+              fullPath,
+              out.fileName,
+              fmt === 'burned_mp4' ? 'video' : 'document',
+              `Restyled ${FORMAT_META[fmt].label} · ${res.job!.segmentCount} cues`,
+            );
+          }
+        });
+
+        return res;
+      },
       onStatusChanged: (status) => {
         this.broadcast({ type: 'bot:status', payload: status });
       },
@@ -169,11 +232,16 @@ export class JobManager {
 
   public async init(): Promise<void> {
     this.mediaTools = await checkMediaTools();
+    const pendingIds = new Set(
+      this.state.jobs.filter((j) => this.isPendingOrActive(j.status)).map((j) => j.id),
+    );
+    const prunedTmp = await cleanupStaleTempFiles(pendingIds);
+
     this.addLog(
       'info',
       'system',
       this.mediaTools.ffmpegAvailable
-        ? `Multi-task engine ready (${this.state.settings.maxConcurrentJobs} worker slots · FFmpeg ${this.mediaTools.ffmpegVersion ?? 'detected'}).`
+        ? `Multi-task engine ready (${this.state.settings.maxConcurrentJobs} worker slots · FFmpeg ${this.mediaTools.ffmpegVersion ?? 'detected'}${prunedTmp > 0 ? ` · cleaned ${prunedTmp} stale temp files` : ''}).`
         : 'FFmpeg binary not detected on host. Audio extraction requires FFmpeg.',
     );
 
@@ -250,8 +318,18 @@ export class JobManager {
       this.addLog(
         'warn',
         'system',
-        `Memory Guard engaged (${this.lastSample.hostMemoryUsedPct}% host RAM >= ${threshold}%). Throttling parallel worker dispatch.`,
+        `Memory Guard engaged (${this.lastSample.hostMemoryUsedPct}% host RAM >= ${threshold}%). Evicting idle models & throttling parallel dispatch.`,
       );
+      void evictIdleWhisperModels().then((evicted) => {
+        if (evicted.length > 0) {
+          this.addLog(
+            'info',
+            'whisper',
+            `Memory Guard evicted ${evicted.length} idle Whisper model${evicted.length > 1 ? 's' : ''} (${evicted.join(', ')}) to reclaim RAM.`,
+          );
+          this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+        }
+      });
     } else if (wasGuarded && this.lastSample.hostMemoryUsedPct <= Math.max(50, threshold - 3)) {
       this.memoryGuardActive = false;
       this.addLog(
@@ -435,7 +513,13 @@ export class JobManager {
   }
 
   public getJobDetail(id: string): JobRecord | null {
-    return this.state.jobs.find((j) => j.id === id) ?? null;
+    const job = this.state.jobs.find((j) => j.id === id);
+    if (!job) return null;
+    if (job.segments && job.segments.length > 0) {
+      return job;
+    }
+    const diskSegments = loadJobSegmentsSync(id);
+    return diskSegments ? { ...job, segments: diskSegments } : job;
   }
 
   public getJobOutputFilePath(
@@ -519,7 +603,7 @@ export class JobManager {
       typeof partial.maxDurationMinutes === 'number' &&
       Number.isFinite(partial.maxDurationMinutes)
     ) {
-      next.maxDurationMinutes = Math.min(180, Math.max(1, Math.round(partial.maxDurationMinutes)));
+      next.maxDurationMinutes = Math.min(240, Math.max(1, Math.round(partial.maxDurationMinutes)));
     }
     if (typeof partial.queuePaused === 'boolean') {
       next.queuePaused = partial.queuePaused;
@@ -869,6 +953,7 @@ export class JobManager {
     job.completedAt = new Date().toISOString();
     job.errorMessage = null;
 
+    void cleanupJobTempFiles(id, false);
     const src = this.state.sourcePaths[id];
     if (src && this.state.settings.autoDeleteSourceMedia) {
       void safeRemoveFile(src, UPLOADS_DIR).then((removed) => {
@@ -901,7 +986,12 @@ export class JobManager {
 
   public retryJob(
     id: string,
-    overrides?: { model?: WhisperModelId; language?: string; requestedFormats?: SubtitleFormat[] },
+    overrides?: {
+      model?: WhisperModelId;
+      language?: string;
+      requestedFormats?: SubtitleFormat[];
+      telegramMessageId?: number;
+    },
   ): { job: JobRecord | null; error?: string } {
     const job = this.state.jobs.find((j) => j.id === id);
     if (!job) return { job: null, error: 'Job not found' };
@@ -928,6 +1018,9 @@ export class JobManager {
       job.requestedFormats = Array.from(
         new Set(overrides.requestedFormats.filter((f) => VALID_FORMATS.includes(f))),
       );
+    }
+    if (typeof overrides?.telegramMessageId === 'number') {
+      job.telegramMessageId = overrides.telegramMessageId;
     }
 
     job.status = 'queued';
@@ -985,7 +1078,7 @@ export class JobManager {
       styleOverride,
       job.subtitleStyle ?? this.state.settings.defaultSubtitleStyle,
     );
-    const segments = job.segments ?? [];
+    const segments = job.segments ?? loadJobSegmentsSync(job.id) ?? [];
     const outDir = getJobOutputDir(job.id);
     await fsp.mkdir(outDir, { recursive: true });
     const baseStem = sanitizeFileName(path.parse(job.fileName).name);
@@ -1044,8 +1137,13 @@ export class JobManager {
           job.durationSec,
           () => {},
           undefined,
-          300_000,
-          { audioCodec },
+          undefined,
+          {
+            audioCodec,
+            width: videoWidth,
+            height: videoHeight,
+            threads: computeFfmpegThreadBudget(Math.max(1, this.activeSlots.size)),
+          },
         );
       });
       const st = await fsp.stat(burnedPath);
@@ -1069,7 +1167,7 @@ export class JobManager {
       job.id,
     );
 
-    return { job };
+    return { job: { ...job, segments } };
   }
 
   public async deleteJob(id: string): Promise<boolean> {
@@ -1087,6 +1185,7 @@ export class JobManager {
       await safeRemoveFile(src, UPLOADS_DIR);
       delete this.state.sourcePaths[id];
     }
+    await cleanupJobTempFiles(id, false);
     await safeRemoveJobOutputs(id);
 
     this.state.jobs.splice(idx, 1);
@@ -1107,6 +1206,7 @@ export class JobManager {
         await safeRemoveFile(src, UPLOADS_DIR);
         delete this.state.sourcePaths[job.id];
       }
+      await cleanupJobTempFiles(job.id, false);
       await safeRemoveJobOutputs(job.id);
       this.broadcast({ type: 'job:deleted', payload: { id: job.id } });
     }
@@ -1255,6 +1355,10 @@ export class JobManager {
     const startMs = Date.now();
     const signal = abort.signal;
     let lastTgEdit = 0;
+    let lastDiagEmit = 0;
+
+    const pcmTempPath = getJobTempPath(job.id, 'audio.pcm');
+    const checkpointPath = getJobTempPath(job.id, 'whisper.ckpt.jsonl');
 
     const isJobPresent = () => this.state.jobs.some((j) => j.id === job.id);
 
@@ -1265,17 +1369,27 @@ export class JobManager {
       forceTgUpdate = false,
     ) => {
       if (job.status === 'canceled' || this.shuttingDown || !isJobPresent()) return;
+      const statusChanged = job.status !== status;
       job.status = status;
       job.progress = Math.min(100, Math.max(0, Math.round(progress)));
       job.stageDetail = stageDetail;
       this.broadcast({ type: 'job:updated', payload: this.stripSegments(job) });
-      this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+
+      const now = Date.now();
+      if (statusChanged || now - lastDiagEmit >= 500) {
+        lastDiagEmit = now;
+        this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+      }
 
       if (job.source === 'telegram' && job.chatId && job.telegramMessageId) {
-        const now = Date.now();
         if (forceTgUpdate || now - lastTgEdit > 2200) {
           lastTgEdit = now;
-          const card = buildJobProgressCard({ job, slotIndex, stageDetail });
+          const card = buildJobProgressCard({
+            job,
+            slotIndex,
+            stageDetail,
+            customModels: this.state.settings.customModels,
+          });
           void this.telegramBot.editMessage(
             job.chatId,
             job.telegramMessageId,
@@ -1294,10 +1408,15 @@ export class JobManager {
         throw new Error('Local FFmpeg binary is unavailable on host');
       }
 
-      // STAGE 1: Bounded FFmpeg Probe & Audio Extraction
+      // STAGE 1: Bounded Streaming FFmpeg Probe & Speech-Conditioned Disk PCM Extraction
       updateProgress('extracting', 6, 'Waiting for FFmpeg audio extraction pool...');
-      const { probe, pcm16k } = await this.ffmpegGate.run(async () => {
-        updateProgress('extracting', 10, 'Probing media and extracting 16kHz mono PCM audio...', true);
+      const { probe, pcmResult } = await this.ffmpegGate.run(async () => {
+        updateProgress(
+          'extracting',
+          10,
+          'Probing media & streaming speech-conditioned 16kHz PCM audio...',
+          true,
+        );
         const probeRes = await probeMedia(sourcePath, job.mediaType);
         job.durationSec = probeRes.durationSec ?? job.durationSec;
         job.mediaType = probeRes.mediaType;
@@ -1311,9 +1430,23 @@ export class JobManager {
         }
 
         const maxPcmBytes = (this.state.settings.maxDurationMinutes * 60 + 30) * 16_000 * 4;
-        const pcm = await extractAudioPcm16k(sourcePath, signal, 120_000, maxPcmBytes);
-        return { probe: probeRes, pcm16k: pcm };
-      }, signal);
+        const extracted = await extractAudioToPcmFile(sourcePath, pcmTempPath, {
+          durationSec: job.durationSec,
+          signal,
+          maxOutputBytes: maxPcmBytes,
+          threads: computeFfmpegThreadBudget(this.activeSlots.size),
+          enhanceSpeech: true,
+          onProgress: (extPct) => {
+            const mapped = 10 + Math.round((extPct / 100) * 10);
+            updateProgress(
+              'extracting',
+              mapped,
+              `Extracting & conditioning 16kHz speech audio (${extPct}%)...`,
+            );
+          },
+        });
+        return { probe: probeRes, pcmResult: extracted };
+      }, signal, job.priority);
 
       if (signal.aborted) throw new Error('Job canceled');
 
@@ -1323,39 +1456,52 @@ export class JobManager {
       );
       job.subtitleStyle = jobStyle;
 
-      // STAGE 2: Bounded Local Whisper ONNX Inference
-      updateProgress('loading_model', 21, 'Waiting for local Whisper ONNX engine...');
+      // STAGE 2: Bounded Streaming Local Whisper ONNX Inference with Window Checkpointing
+      const modelDef = getWhisperModelDefinition(job.model);
+      updateProgress(
+        'loading_model',
+        21,
+        `Waiting for local Whisper ONNX engine${modelDef && modelDef.minRamGb >= 2.5 ? ' (high-scale)' : ''}...`,
+      );
       const { segments, durationSec } = await this.whisperGate.run(async () => {
         updateProgress('loading_model', 24, `Initializing local ${job.model} ONNX weights...`, true);
         let lastDiagBroadcast = 0;
 
-        return transcribePcm16k(pcm16k, {
-          modelId: job.model,
-          language: job.language,
-          durationSec: job.durationSec,
-          maxCharsPerLine: jobStyle.maxCharsPerLine,
-          maxLines: jobStyle.maxLines,
-          signal,
-          onModelProgress: (pct, detail) => {
-            const mapped = pct !== null ? 24 + Math.round((pct / 100) * 12) : 26;
-            updateProgress('loading_model', mapped, detail);
-            const now = Date.now();
-            if (pct === 100 || now - lastDiagBroadcast > 800) {
-              lastDiagBroadcast = now;
-              this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
-            }
-          },
-          onTranscribeProgress: (pct, detail) => {
-            const mapped = 36 + Math.round((pct / 100) * 44);
-            updateProgress('transcribing', mapped, detail);
-          },
-        });
-      }, signal);
+        try {
+          return await transcribePcmFile(pcmResult.pcmPath, pcmResult.sampleCount, {
+            modelId: job.model,
+            language: job.language,
+            durationSec: job.durationSec ?? pcmResult.durationSec,
+            maxCharsPerLine: jobStyle.maxCharsPerLine,
+            maxLines: jobStyle.maxLines,
+            checkpointPath,
+            signal,
+            onModelProgress: (pct, detail) => {
+              const mapped = pct !== null ? 24 + Math.round((pct / 100) * 12) : 26;
+              updateProgress('loading_model', mapped, detail);
+              const now = Date.now();
+              if (pct === 100 || now - lastDiagBroadcast > 800) {
+                lastDiagBroadcast = now;
+                this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+              }
+            },
+            onTranscribeProgress: (pct, detail) => {
+              const mapped = 36 + Math.round((pct / 100) * 44);
+              updateProgress('transcribing', mapped, detail);
+            },
+          });
+        } finally {
+          // Immediately free potentially large temporary PCM disk buffer after Whisper finishes
+          await safeRemoveFile(pcmTempPath, TMP_DIR);
+        }
+      }, signal, job.priority);
 
       if (signal.aborted) throw new Error('Job canceled');
       job.durationSec = durationSec;
-      job.segments = segments;
       job.segmentCount = segments.length;
+
+      // Externalize segments to per-job JSON file so state.json stays tiny on heavy workloads
+      await saveJobSegments(job.id, segments);
 
       // STAGE 3: Format Subtitles & Optional Bounded FFmpeg Burn-in
       updateProgress('rendering', 82, 'Formatting styled SRT, VTT, ASS, TXT, and JSON...', true);
@@ -1420,12 +1566,17 @@ export class JobManager {
                 );
               },
               signal,
-              300_000,
-              { audioCodec: probe.audioCodec },
+              undefined,
+              {
+                audioCodec: probe.audioCodec,
+                width: job.videoWidth,
+                height: job.videoHeight,
+                threads: computeFfmpegThreadBudget(this.activeSlots.size),
+              },
             );
             const st = await fsp.stat(burnedPath);
             outputs.push({ format: 'burned_mp4', fileName: burnedName, sizeBytes: st.size });
-          }, signal);
+          }, signal, job.priority);
         } else {
           this.addLog(
             'warn',
@@ -1457,13 +1608,16 @@ export class JobManager {
               `${FORMAT_META[fmt].label} · ${job.model} · ${segments.length} cues`,
             );
           }
-        }, signal);
+        }, signal, job.priority);
       }
 
       // STAGE 5: Complete & Privacy Cleanup
       if (!isJobPresent()) {
+        await cleanupJobTempFiles(job.id, false);
         return;
       }
+      await cleanupJobTempFiles(job.id, false);
+
       job.status = 'completed';
       job.progress = 100;
       job.workerSlot = null;
@@ -1487,12 +1641,16 @@ export class JobManager {
       this.addLog(
         'info',
         'worker',
-        `Slot ${slotIndex + 1} completed ${job.fileName} (${segments.length} cues in ${(job.processingMs / 1000).toFixed(1)}s)${job.sourceDeleted ? ' · raw source deleted' : ''}.`,
+        `Slot ${slotIndex + 1} completed ${job.fileName} (${segments.length} cues in ${(job.processingMs / 1000).toFixed(1)}s${pcmResult.enhanced ? ' · speech-conditioned' : ''})${job.sourceDeleted ? ' · raw source deleted' : ''}.`,
         job.id,
       );
 
       if (job.source === 'telegram' && job.chatId && job.telegramMessageId) {
-        const card = buildJobCompletedCard(job, segments.length);
+        const card = buildJobCompletedCard(
+          job,
+          segments.length,
+          this.state.settings.customModels,
+        );
         await this.telegramBot.editMessage(
           job.chatId,
           job.telegramMessageId,
@@ -1501,6 +1659,8 @@ export class JobManager {
         );
       }
     } catch (err) {
+      await safeRemoveFile(pcmTempPath, TMP_DIR);
+
       if (this.shuttingDown || !isJobPresent()) {
         return;
       }
@@ -1511,6 +1671,7 @@ export class JobManager {
         (err instanceof Error && err.message === 'Job canceled');
 
       if (isCanceled) {
+        await cleanupJobTempFiles(job.id, false);
         const alreadyCanceled = job.status === 'canceled';
         job.status = 'canceled';
         job.workerSlot = null;
@@ -1528,6 +1689,8 @@ export class JobManager {
           Boolean(sourcePath && fs.existsSync(sourcePath));
 
         if (canRetry) {
+          // Keep whisper.ckpt.jsonl intact so the retry resumes from the last finished speech window
+          await cleanupJobTempFiles(job.id, true);
           const delayMs = computeRetryBackoffMs(job.attemptCount);
           const delaySec = Math.round(delayMs / 1000);
           const nextAt = new Date(Date.now() + delayMs).toISOString();
@@ -1537,12 +1700,12 @@ export class JobManager {
           job.nextRetryAt = nextAt;
           job.lastRetryReason = msg;
           job.errorMessage = null;
-          job.stageDetail = `Retry ${job.attemptCount + 1}/${job.maxAttempts} scheduled in ${delaySec}s`;
+          job.stageDetail = `Retry ${job.attemptCount + 1}/${job.maxAttempts} scheduled in ${delaySec}s (checkpoint saved)`;
 
           this.addLog(
             'warn',
             'worker',
-            `Transient error on ${job.fileName} (attempt ${job.attemptCount}/${job.maxAttempts}): ${msg}. Backing off ${delaySec}s.`,
+            `Transient error on ${job.fileName} (attempt ${job.attemptCount}/${job.maxAttempts}): ${msg}. Backing off ${delaySec}s with checkpoint preserved.`,
             job.id,
           );
 
@@ -1556,6 +1719,7 @@ export class JobManager {
             );
           }
         } else {
+          await cleanupJobTempFiles(job.id, false);
           job.status = 'failed';
           job.workerSlot = null;
           job.nextRetryAt = null;
@@ -1566,7 +1730,8 @@ export class JobManager {
           this.addLog('error', 'worker', `Job ${job.fileName} failed: ${msg}`, job.id);
 
           if (job.source === 'telegram' && job.chatId && job.telegramMessageId) {
-            const card = buildJobFailedCard(job, msg);
+            const hasRetainedSource = Boolean(sourcePath && fs.existsSync(sourcePath));
+            const card = buildJobFailedCard(job, msg, hasRetainedSource);
             await this.telegramBot.editMessage(
               job.chatId,
               job.telegramMessageId,

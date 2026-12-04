@@ -1,11 +1,38 @@
 {
-  "name": "react-example",
+  "name": "subnest",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "100% local on-device Whisper ONNX + FFmpeg subtitle generator, style studio, and Telegram bot with real-time Admin Console.",
+  "license": "MIT",
+  "author": "Exon101x",
+  "homepage": "https://github.com/Exon101x/subnest#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Exon101x/subnest.git"
+  },
+  "keywords": [
+    "whisper",
+    "onnx",
+    "ffmpeg",
+    "subtitles",
+    "telegram-bot",
+    "srt",
+    "ass",
+    "webvtt",
+    "local-ai",
+    "colab",
+    "kaggle",
+    "docker"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
+    "start:tsx": "tsx server.ts",
+    "doctor": "tsx scripts/doctor.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

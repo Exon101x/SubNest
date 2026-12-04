@@ -15,6 +15,7 @@ import { safeRemoveFile, sanitizeFileName, UPLOADS_DIR } from './server/storage.
 dotenv.config();
 
 const PORT = Number(process.env.PORT ?? 3000);
+const HOST = process.env.HOST?.trim() || '0.0.0.0';
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const app = express();
@@ -145,7 +146,7 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
   res.status(401).json({ error: 'Administrator passcode required' });
 }
 
-// Configure confined multipart uploads for local media testing
+// Configure confined multipart uploads for local media testing & heavy tasks
 const ALLOWED_MEDIA_EXTS = new Set([
   '.mp4',
   '.mov',
@@ -153,6 +154,12 @@ const ALLOWED_MEDIA_EXTS = new Set([
   '.webm',
   '.avi',
   '.m4v',
+  '.ts',
+  '.mts',
+  '.m2ts',
+  '.flv',
+  '.wmv',
+  '.3gp',
   '.mp3',
   '.wav',
   '.m4a',
@@ -161,7 +168,13 @@ const ALLOWED_MEDIA_EXTS = new Set([
   '.flac',
   '.aac',
   '.opus',
+  '.wma',
 ]);
+
+const MAX_UPLOAD_MB = Math.min(
+  2048,
+  Math.max(50, Number(process.env.MAX_UPLOAD_MB ?? 512) || 512),
+);
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -172,7 +185,7 @@ const upload = multer({
     },
   }),
   limits: {
-    fileSize: 100 * 1024 * 1024, // 100 MB local test upload limit
+    fileSize: MAX_UPLOAD_MB * 1024 * 1024,
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
@@ -188,6 +201,19 @@ const upload = multer({
       cb(new Error('Unsupported file type. Upload an audio or video file.'));
     }
   },
+});
+
+// Public health probe for Docker HEALTHCHECK, notebooks, and reverse proxies
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'subnest',
+    version: '1.0.0',
+    uptimeSec: Math.round(process.uptime()),
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+  });
 });
 
 // Auth endpoints
@@ -358,7 +384,9 @@ app.post('/api/jobs/upload', requireAdminAuth, (req, res) => {
 
     const mime = (file.mimetype || '').toLowerCase();
     const ext = path.extname(file.originalname || '').toLowerCase();
-    const isVideo = mime.startsWith('video/') || ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'].includes(ext);
+    const isVideo =
+      mime.startsWith('video/') ||
+      ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v', '.ts', '.mts', '.m2ts', '.flv', '.wmv', '.3gp'].includes(ext);
 
     try {
       const job = jobManager.enqueueJob({
@@ -550,7 +578,13 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
 // HTTP + WebSocket Server Bootstrap
 async function startServer(): Promise<void> {
   const httpServer = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  // Generous timeouts for large 512MB+ uploads, heavy model preloads, and long MP4 restyle requests
+  httpServer.requestTimeout = 30 * 60_000;
+  httpServer.headersTimeout = 65_000;
+  httpServer.keepAliveTimeout = 60_000;
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
 
   httpServer.on('upgrade', (request, socket, head) => {
     const urlObj = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
@@ -564,6 +598,11 @@ async function startServer(): Promise<void> {
   });
 
   wss.on('connection', (ws) => {
+    aliveSockets.set(ws, true);
+    ws.on('pong', () => {
+      aliveSockets.set(ws, true);
+    });
+
     const sendInit = (token: string | null) => {
       authedClients.set(ws, token);
       ws.send(
@@ -604,10 +643,29 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // 30s WebSocket heartbeat cleans up stalled/zombie clients during multi-hour jobs
+  const wsHeartbeatTimer = setInterval(() => {
+    for (const client of wss.clients) {
+      if (aliveSockets.get(client) === false) {
+        authedClients.delete(client);
+        client.terminate();
+        continue;
+      }
+      aliveSockets.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        // Ignore broken pipe
+      }
+    }
+  }, 30_000);
+  wsHeartbeatTimer.unref();
+
+  const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
   jobManager.subscribe((event) => {
     const serialized = JSON.stringify(event);
     for (const client of authedClients.keys()) {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState === WebSocket.OPEN && client.bufferedAmount < MAX_WS_BUFFERED_BYTES) {
         client.send(serialized);
       }
     }
@@ -632,6 +690,7 @@ async function startServer(): Promise<void> {
 
   const handleShutdown = (signalName: string) => {
     console.log(`Received ${signalName}, shutting down SubNest engine gracefully...`);
+    clearInterval(wsHeartbeatTimer);
     jobManager.shutdown();
     httpServer.close(() => {
       process.exit(0);
@@ -641,9 +700,16 @@ async function startServer(): Promise<void> {
 
   process.once('SIGTERM', () => handleShutdown('SIGTERM'));
   process.once('SIGINT', () => handleShutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => {
+    const msg = reason instanceof Error ? reason.message : String(reason);
+    console.error('[SubNest] Unhandled promise rejection:', msg);
+    jobManager.addLog('error', 'system', `Recovered from unhandled async error: ${msg.slice(0, 240)}`);
+  });
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`SubNest server running on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, HOST, () => {
+    console.log(
+      `SubNest server running on http://${HOST}:${PORT} (${process.platform}/${process.arch}, max upload ${MAX_UPLOAD_MB} MB)`,
+    );
   });
 }
 

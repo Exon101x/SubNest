@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { env, pipeline } from '@huggingface/transformers';
 import type { SubtitleSegment, WhisperModelId, WhisperModelStatus } from '../src/shared/types.ts';
@@ -10,25 +12,33 @@ import {
 } from '../src/shared/whisperModels.ts';
 import { normalizeSegments } from './subtitleFormatters.ts';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.whisper-cache');
+const CACHE_DIR = process.env.SUBNEST_CACHE_DIR?.trim()
+  ? path.resolve(process.env.SUBNEST_CACHE_DIR.trim())
+  : path.resolve(process.cwd(), '.whisper-cache');
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 
 env.cacheDir = CACHE_DIR;
 env.allowLocalModels = true;
 env.allowRemoteModels = true;
 
-type AsrPipeline = (
+type RawWhisperChunk = { text?: string; timestamp?: [number | null, number | null] };
+
+type AsrPipeline = ((
   audio: Float32Array,
   options?: Record<string, unknown>,
 ) => Promise<{
   text?: string;
-  chunks?: Array<{ text?: string; timestamp?: [number | null, number | null] }>;
-}>;
+  chunks?: RawWhisperChunk[];
+}>) & {
+  dispose?: () => Promise<void> | void;
+};
 
 interface ModelRuntimeState {
   instance: AsrPipeline | null;
   loadingPromise: Promise<AsrPipeline> | null;
   loading: boolean;
+  inUseCount: number;
+  lastUsedAt: number;
   downloadProgress: number | null;
   lastError: string | null;
 }
@@ -43,6 +53,8 @@ function ensureRuntimeEntry(id: string): ModelRuntimeState {
       instance: null,
       loadingPromise: null,
       loading: false,
+      inUseCount: 0,
+      lastUsedAt: 0,
       downloadProgress: null,
       lastError: null,
     };
@@ -56,12 +68,27 @@ for (const def of BUILTIN_WHISPER_MODELS) {
   ensureRuntimeEntry(def.id);
 }
 
+async function disposePipelineSafely(instance: AsrPipeline | null): Promise<void> {
+  if (!instance) return;
+  try {
+    if (typeof instance.dispose === 'function') {
+      await instance.dispose();
+    }
+  } catch {
+    // Ignore ONNX disposal quirks
+  }
+}
+
 export function syncCustomWhisperModels(customModels: ReadonlyArray<CustomWhisperModelConfig>): void {
   const customIds = new Set(customModels.map((m) => m.id));
 
   // Remove deleted custom models from registry and release in-memory handles
   for (const [id, def] of Array.from(modelRegistry.entries())) {
     if (!def.builtIn && !customIds.has(id)) {
+      const st = runtimeState.get(id);
+      if (st?.instance && st.inUseCount === 0) {
+        void disposePipelineSafely(st.instance);
+      }
       modelRegistry.delete(id);
       runtimeState.delete(id);
     }
@@ -74,6 +101,9 @@ export function syncCustomWhisperModels(customModels: ReadonlyArray<CustomWhispe
     modelRegistry.set(def.id, def);
     const st = ensureRuntimeEntry(def.id);
     if (prev && (prev.repoId !== def.repoId || prev.dtype !== def.dtype)) {
+      if (st.instance && st.inUseCount === 0) {
+        void disposePipelineSafely(st.instance);
+      }
       st.instance = null;
       st.downloadProgress = null;
       st.lastError = null;
@@ -85,8 +115,37 @@ export function isRegisteredWhisperModel(modelId: string): boolean {
   return modelRegistry.has(modelId);
 }
 
+export function getWhisperModelDefinition(modelId: string): WhisperModelDefinition | null {
+  return modelRegistry.get(modelId) ?? null;
+}
+
 export function getRegisteredWhisperModels(): WhisperModelDefinition[] {
   return Array.from(modelRegistry.values());
+}
+
+/**
+ * Releases idle ONNX Whisper pipelines from RAM (oldest-used first) to prevent
+ * OOM crashes when switching between high-scale models or under Memory Guard pressure.
+ */
+export async function evictIdleWhisperModels(excludeModelId?: string): Promise<string[]> {
+  const candidates: Array<{ id: string; st: ModelRuntimeState }> = [];
+  for (const [id, st] of runtimeState.entries()) {
+    if (id === excludeModelId) continue;
+    if (st.instance && !st.loading && st.inUseCount === 0) {
+      candidates.push({ id, st });
+    }
+  }
+  candidates.sort((a, b) => a.st.lastUsedAt - b.st.lastUsedAt);
+
+  const evicted: string[] = [];
+  for (const { id, st } of candidates) {
+    const inst = st.instance;
+    st.instance = null;
+    st.downloadProgress = null;
+    await disposePipelineSafely(inst);
+    evicted.push(id);
+  }
+  return evicted;
 }
 
 function isModelCachedOnDisk(repoId: string): boolean {
@@ -127,6 +186,16 @@ export function getModelStatuses(): WhisperModelStatus[] {
   });
 }
 
+function estimateLoadedModelsRamGb(): number {
+  let total = 0;
+  for (const [id, st] of runtimeState.entries()) {
+    if (st.instance) {
+      total += modelRegistry.get(id)?.minRamGb ?? 0.8;
+    }
+  }
+  return total;
+}
+
 export async function ensureWhisperModel(
   modelId: WhisperModelId,
   onStatusUpdate?: (progress: number | null, detail: string) => void,
@@ -138,11 +207,26 @@ export async function ensureWhisperModel(
   const st = ensureRuntimeEntry(modelId);
 
   if (st.instance) {
+    st.lastUsedAt = Date.now();
     return st.instance;
   }
 
   if (st.loadingPromise) {
     return st.loadingPromise;
+  }
+
+  // Proactively evict idle models before loading a heavy model or when memory headroom is tight
+  const freeRamGb = os.freemem() / (1024 * 1024 * 1024);
+  const loadedRamGb = estimateLoadedModelsRamGb();
+  if (
+    def.minRamGb >= 1.5 ||
+    loadedRamGb + def.minRamGb > 2.2 ||
+    freeRamGb < def.minRamGb * 1.6
+  ) {
+    const evicted = await evictIdleWhisperModels(modelId);
+    if (evicted.length > 0) {
+      onStatusUpdate?.(0, `Freed RAM from idle model${evicted.length > 1 ? 's' : ''} before loading ${def.shortLabel}`);
+    }
   }
 
   st.loading = true;
@@ -194,6 +278,7 @@ export async function ensureWhisperModel(
 
       const typedAsr = asr as AsrPipeline;
       st.instance = typedAsr;
+      st.lastUsedAt = Date.now();
       st.loading = false;
       st.downloadProgress = 100;
       onStatusUpdate?.(100, `${def.shortLabel} loaded in local memory`);
@@ -219,6 +304,7 @@ export interface TranscribeOptions {
   durationSec: number | null;
   maxCharsPerLine?: number;
   maxLines?: 1 | 2 | 3;
+  checkpointPath?: string;
   signal?: AbortSignal;
   onModelProgress?: (progress: number | null, detail: string) => void;
   onTranscribeProgress?: (progress: number, detail: string) => void;
@@ -231,33 +317,52 @@ interface AdaptiveWindow {
 }
 
 /**
- * Computes RMS energy over 100ms frames to skip silent spans (eliminating Whisper
- * silence hallucinations) and place window splits on low-energy speech pauses between
- * 18s and 29s instead of slicing mid-word.
+ * Estimates the recording's background noise floor (15th-percentile RMS) and builds
+ * pause-aligned speech windows with ±300ms hangover padding and 0.45s continuity
+ * overlap across back-to-back active speech windows so fast dialogue is never clipped.
  */
-function buildAdaptiveSpeechWindows(pcm16k: Float32Array, sampleRate: number): AdaptiveWindow[] {
-  const totalSamples = pcm16k.length;
-  if (totalSamples === 0) return [];
-
+function buildAdaptiveWindowsFromFrameRms(
+  frameRms: Float32Array,
+  totalSamples: number,
+  sampleRate: number,
+): AdaptiveWindow[] {
   const frameSize = Math.floor(sampleRate * 0.1); // 100ms frames
-  const frameCount = Math.max(1, Math.ceil(totalSamples / frameSize));
-  const frameRms = new Float32Array(frameCount);
+  const frameCount = frameRms.length;
+  if (frameCount === 0 || totalSamples === 0) return [];
 
-  for (let f = 0; f < frameCount; f++) {
-    const start = f * frameSize;
-    const end = Math.min(totalSamples, start + frameSize);
-    let sumSq = 0;
-    for (let i = start; i < end; i++) {
-      const v = pcm16k[i];
-      sumSq += v * v;
-    }
-    frameRms[f] = Math.sqrt(sumSq / Math.max(1, end - start));
+  // Estimate background noise floor from 15th percentile of non-zero frames
+  const sortedSample: number[] = [];
+  const stride = Math.max(1, Math.floor(frameCount / 2000));
+  for (let f = 0; f < frameCount; f += stride) {
+    sortedSample.push(frameRms[f]);
+  }
+  sortedSample.sort((a, b) => a - b);
+  const p15 = sortedSample[Math.floor(sortedSample.length * 0.15)] ?? 0;
+  const p90 = sortedSample[Math.floor(sortedSample.length * 0.9)] ?? 0;
+
+  // Adaptive threshold stays robust on both noisy street audio and quiet studio speech
+  let speechRmsThreshold = Math.max(0.0035, Math.min(0.038, p15 * 2.4 + 0.0022));
+  if (p90 > 0 && speechRmsThreshold > p90 * 0.65) {
+    speechRmsThreshold = Math.max(0.0025, p90 * 0.45);
   }
 
-  const speechRmsThreshold = 0.0042;
+  // Hangover dilation (±300ms) keeps soft consonants at start/end of utterances intact
+  const isActiveFrame = new Uint8Array(frameCount);
+  const hangoverFrames = 3;
+  for (let f = 0; f < frameCount; f++) {
+    if (frameRms[f] >= speechRmsThreshold) {
+      const from = Math.max(0, f - hangoverFrames);
+      const to = Math.min(frameCount - 1, f + hangoverFrames);
+      for (let k = from; k <= to; k++) {
+        isActiveFrame[k] = 1;
+      }
+    }
+  }
+
   const minWindowFrames = 180; // 18s
-  const targetWindowFrames = 260; // 26s
-  const maxWindowFrames = 290; // 29s
+  const targetWindowFrames = 250; // 25s
+  const maxWindowFrames = 285; // 28.5s (leaves headroom for 0.45s overlap under Whisper's 30s receptive field)
+  const overlapSamples = Math.floor(sampleRate * 0.45);
 
   const windows: AdaptiveWindow[] = [];
   let cursorFrame = 0;
@@ -269,14 +374,13 @@ function buildAdaptiveSpeechWindows(pcm16k: Float32Array, sampleRate: number): A
     if (remaining <= maxWindowFrames) {
       endFrame = frameCount;
     } else {
-      // Search for the lowest-energy pause between 18s and 29s
+      // Search for the lowest-energy pause between 18s and 28.5s
       const searchStart = cursorFrame + minWindowFrames;
       const searchEnd = Math.min(frameCount - 1, cursorFrame + maxWindowFrames);
       let bestFrame = Math.min(frameCount, cursorFrame + targetWindowFrames);
       let bestEnergy = Infinity;
 
       for (let f = searchStart; f <= searchEnd; f++) {
-        // 3-frame smoothing around candidate cut point
         const localEnergy =
           (frameRms[Math.max(0, f - 1)] + frameRms[f] + frameRms[Math.min(frameCount - 1, f + 1)]) /
           3;
@@ -291,22 +395,37 @@ function buildAdaptiveSpeechWindows(pcm16k: Float32Array, sampleRate: number): A
     // Check if window contains meaningful speech energy (at least 2 active 100ms frames)
     let activeFrames = 0;
     for (let f = cursorFrame; f < endFrame; f++) {
-      if (frameRms[f] >= speechRmsThreshold) {
+      if (isActiveFrame[f] === 1) {
         activeFrames += 1;
         if (activeFrames >= 2) break;
       }
     }
 
+    const prevWin = windows[windows.length - 1];
+    const hasSpeech = activeFrames >= 2;
+    const rawStartSample = cursorFrame * frameSize;
+    // Add 0.45s continuity overlap when speech flows directly across the boundary
+    const boundaryHasSpeech =
+      hasSpeech &&
+      Boolean(prevWin?.hasSpeechEnergy) &&
+      cursorFrame > 0 &&
+      isActiveFrame[cursorFrame] === 1 &&
+      isActiveFrame[cursorFrame - 1] === 1;
+
+    const startSample = boundaryHasSpeech
+      ? Math.max(0, rawStartSample - overlapSamples)
+      : rawStartSample;
+
     windows.push({
-      startSample: cursorFrame * frameSize,
+      startSample,
       endSample: Math.min(totalSamples, endFrame * frameSize),
-      hasSpeechEnergy: activeFrames >= 2,
+      hasSpeechEnergy: hasSpeech,
     });
 
     cursorFrame = endFrame;
   }
 
-  // Fallback: if audio is extremely quiet across entire file, keep windows so user still gets a pass
+  // Fallback: if audio is extremely quiet across entire file, keep all windows so user still gets a pass
   if (windows.length > 0 && windows.every((w) => !w.hasSpeechEnergy)) {
     return windows.map((w) => ({ ...w, hasSpeechEnergy: true }));
   }
@@ -314,68 +433,210 @@ function buildAdaptiveSpeechWindows(pcm16k: Float32Array, sampleRate: number): A
   return windows;
 }
 
-export async function transcribePcm16k(
-  pcm16k: Float32Array,
-  options: TranscribeOptions,
-): Promise<{ segments: SubtitleSegment[]; durationSec: number }> {
-  const sampleRate = 16_000;
-  const computedDuration = Number((pcm16k.length / sampleRate).toFixed(2));
-  const totalDuration = options.durationSec ?? computedDuration;
+function computeInMemoryFrameRms(pcm16k: Float32Array, sampleRate: number): Float32Array {
+  const totalSamples = pcm16k.length;
+  const frameSize = Math.floor(sampleRate * 0.1);
+  const frameCount = Math.max(1, Math.ceil(totalSamples / frameSize));
+  const frameRms = new Float32Array(frameCount);
 
-  if (options.signal?.aborted) {
-    throw new Error('Job canceled');
+  for (let f = 0; f < frameCount; f++) {
+    const start = f * frameSize;
+    const end = Math.min(totalSamples, start + frameSize);
+    let sumSq = 0;
+    for (let i = start; i < end; i++) {
+      const v = pcm16k[i];
+      sumSq += v * v;
+    }
+    frameRms[f] = Math.sqrt(sumSq / Math.max(1, end - start));
   }
+  return frameRms;
+}
 
-  const transcriber = await ensureWhisperModel(options.modelId, options.onModelProgress);
+/**
+ * Streams a raw f32le 16kHz mono PCM file in 4 MB chunks to compute 100ms frame RMS
+ * using <5 MB of RAM even on 4-hour (~920 MB) recordings.
+ */
+async function scanPcmFileFrameRms(
+  handle: fsp.FileHandle,
+  totalSamples: number,
+  sampleRate: number,
+): Promise<Float32Array> {
+  const frameSize = Math.floor(sampleRate * 0.1); // 1600 samples = 6400 bytes
+  const frameCount = Math.max(1, Math.ceil(totalSamples / frameSize));
+  const frameRms = new Float32Array(frameCount);
 
-  if (options.signal?.aborted) {
-    throw new Error('Job canceled');
-  }
+  // Read multiples of frameSize (~4 MB buffer -> 640 frames per read)
+  const framesPerRead = 640;
+  const readBytes = framesPerRead * frameSize * 4;
+  const ioBuf = Buffer.allocUnsafe(readBytes);
 
-  const windows = buildAdaptiveSpeechWindows(pcm16k, sampleRate);
-  const speechWindows = windows.filter((w) => w.hasSpeechEnergy);
-  const totalSpeechWindows = Math.max(1, speechWindows.length);
-  const skippedSilenceCount = windows.length - speechWindows.length;
+  let frameIdx = 0;
+  let fileOffset = 0;
+  const maxBytes = totalSamples * 4;
 
-  const rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }> = [];
-  let processedSpeechIdx = 0;
+  while (fileOffset < maxBytes && frameIdx < frameCount) {
+    const toRead = Math.min(readBytes, maxBytes - fileOffset);
+    const { bytesRead } = await handle.read(ioBuf, 0, toRead, fileOffset);
+    if (bytesRead <= 0) break;
 
-  for (let w = 0; w < windows.length; w++) {
-    if (options.signal?.aborted) {
-      throw new Error('Job canceled');
+    const samplesInBuf = Math.floor(bytesRead / 4);
+    const floats = new Float32Array(ioBuf.buffer, ioBuf.byteOffset, samplesInBuf);
+
+    let sampleCursor = 0;
+    while (sampleCursor < samplesInBuf && frameIdx < frameCount) {
+      const end = Math.min(samplesInBuf, sampleCursor + frameSize);
+      let sumSq = 0;
+      for (let i = sampleCursor; i < end; i++) {
+        const v = floats[i];
+        sumSq += v * v;
+      }
+      frameRms[frameIdx] = Math.sqrt(sumSq / Math.max(1, end - sampleCursor));
+      frameIdx += 1;
+      sampleCursor = end;
     }
 
-    const win = windows[w];
-    if (!win.hasSpeechEnergy) {
-      continue;
-    }
+    fileOffset += bytesRead;
+  }
 
-    const slice = pcm16k.subarray(win.startSample, win.endSample);
-    const windowOffsetSec = win.startSample / sampleRate;
-    const windowDurationSec = slice.length / sampleRate;
+  return frameRms;
+}
 
-    const basePct = Math.round((processedSpeechIdx / totalSpeechWindows) * 100);
-    const skipNote = skippedSilenceCount > 0 ? ` (${skippedSilenceCount} silent skipped)` : '';
-    options.onTranscribeProgress?.(
-      Math.max(5, basePct),
-      totalSpeechWindows === 1
-        ? `Transcribing audio locally with Whisper...${skipNote}`
-        : `Transcribing speech segment ${processedSpeechIdx + 1} of ${totalSpeechWindows}...${skipNote}`,
+async function readPcmSliceFromFile(
+  handle: fsp.FileHandle,
+  startSample: number,
+  endSample: number,
+): Promise<Float32Array> {
+  const sampleCount = Math.max(0, endSample - startSample);
+  if (sampleCount === 0) return new Float32Array(0);
+
+  const byteLength = sampleCount * 4;
+  const aligned = new ArrayBuffer(byteLength);
+  const byteView = new Uint8Array(aligned);
+
+  let offsetInBuf = 0;
+  let filePos = startSample * 4;
+  while (offsetInBuf < byteLength) {
+    const { bytesRead } = await handle.read(
+      byteView,
+      offsetInBuf,
+      byteLength - offsetInBuf,
+      filePos,
     );
+    if (bytesRead <= 0) break;
+    offsetInBuf += bytesRead;
+    filePos += bytesRead;
+  }
 
-    const callOptions: Record<string, unknown> = {
-      return_timestamps: true,
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      task: 'transcribe',
-    };
+  return new Float32Array(aligned, 0, Math.floor(offsetInBuf / 4));
+}
 
-    if (options.language && options.language !== 'auto') {
-      callOptions.language = options.language;
+interface CheckpointHeader {
+  type: 'header';
+  modelId: string;
+  language: string;
+  totalWindows: number;
+  totalSamples: number;
+}
+
+interface CheckpointWindowEntry {
+  type: 'window';
+  w: number;
+  chunks: RawWhisperChunk[];
+}
+
+async function loadCheckpointMap(
+  checkpointPath: string | undefined,
+  expected: Omit<CheckpointHeader, 'type'>,
+): Promise<Map<number, RawWhisperChunk[]>> {
+  const completed = new Map<number, RawWhisperChunk[]>();
+  if (!checkpointPath) return completed;
+
+  try {
+    const raw = await fsp.readFile(checkpointPath, 'utf8');
+    const lines = raw.split('\n').filter(Boolean);
+    if (lines.length === 0) return completed;
+
+    const header = JSON.parse(lines[0]) as Partial<CheckpointHeader>;
+    if (
+      header.type !== 'header' ||
+      header.modelId !== expected.modelId ||
+      header.language !== expected.language ||
+      header.totalWindows !== expected.totalWindows ||
+      header.totalSamples !== expected.totalSamples
+    ) {
+      // Settings or media changed — reset stale checkpoint
+      await fsp.unlink(checkpointPath).catch(() => {});
+      return completed;
     }
 
-    const result = await transcriber(slice, callOptions);
+    for (let i = 1; i < lines.length; i++) {
+      try {
+        const entry = JSON.parse(lines[i]) as Partial<CheckpointWindowEntry>;
+        if (entry.type === 'window' && typeof entry.w === 'number' && Array.isArray(entry.chunks)) {
+          completed.set(entry.w, entry.chunks);
+        }
+      } catch {
+        // Ignore truncated trailing line from an abrupt crash
+      }
+    }
+  } catch {
+    // No prior checkpoint exists
+  }
+  return completed;
+}
 
+async function initCheckpointFile(
+  checkpointPath: string | undefined,
+  header: Omit<CheckpointHeader, 'type'>,
+): Promise<void> {
+  if (!checkpointPath) return;
+  try {
+    if (!fs.existsSync(checkpointPath)) {
+      const line: CheckpointHeader = { type: 'header', ...header };
+      await fsp.writeFile(checkpointPath, `${JSON.stringify(line)}\n`, 'utf8');
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function appendCheckpointWindow(
+  checkpointPath: string | undefined,
+  w: number,
+  chunks: RawWhisperChunk[],
+): Promise<void> {
+  if (!checkpointPath) return;
+  try {
+    const entry: CheckpointWindowEntry = { type: 'window', w, chunks };
+    await fsp.appendFile(checkpointPath, `${JSON.stringify(entry)}\n`, 'utf8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
+ * Executes Whisper inference on a single window slice with resilience for hard tasks:
+ * retries once on transient tensor/runtime errors, and if it still fails on a >8s window,
+ * automatically bisects the window into two halves so one difficult span never fails a long job.
+ */
+async function inferWindowResilient(
+  transcriber: AsrPipeline,
+  slice: Float32Array,
+  windowOffsetSec: number,
+  totalDuration: number,
+  sampleRate: number,
+  callOptions: Record<string, unknown>,
+  signal?: AbortSignal,
+  depth = 0,
+): Promise<RawWhisperChunk[]> {
+  if (signal?.aborted) {
+    throw new Error('Job canceled');
+  }
+
+  const windowDurationSec = slice.length / sampleRate;
+  const runOnce = async (): Promise<RawWhisperChunk[]> => {
+    const result = await transcriber(slice, callOptions);
+    const out: RawWhisperChunk[] = [];
     if (Array.isArray(result.chunks) && result.chunks.length > 0) {
       for (const ch of result.chunks) {
         const ts0 =
@@ -386,35 +647,227 @@ export async function transcribePcm16k(
           typeof ch.timestamp?.[1] === 'number'
             ? ch.timestamp[1] + windowOffsetSec
             : Math.min(totalDuration, windowOffsetSec + windowDurationSec);
-        rawChunks.push({
+        out.push({
           text: ch.text,
           timestamp: [ts0, ts1],
         });
       }
     } else if (result.text && result.text.trim()) {
-      rawChunks.push({
+      out.push({
         text: result.text.trim(),
         timestamp: [windowOffsetSec, Math.min(totalDuration, windowOffsetSec + windowDurationSec)],
       });
     }
+    return out;
+  };
 
-    processedSpeechIdx += 1;
-    const donePct = Math.round((processedSpeechIdx / totalSpeechWindows) * 100);
-    options.onTranscribeProgress?.(
-      donePct,
-      totalSpeechWindows === 1
-        ? 'Completed local Whisper transcription'
-        : `Completed speech segment ${processedSpeechIdx} of ${totalSpeechWindows}`,
-    );
+  try {
+    return await runOnce();
+  } catch (firstErr) {
+    if (signal?.aborted) throw new Error('Job canceled');
 
-    if (processedSpeechIdx < totalSpeechWindows) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+    // Retry once cleanly on the same slice after yielding to the event loop
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+    if (signal?.aborted) throw new Error('Job canceled');
+
+    try {
+      return await runOnce();
+    } catch (secondErr) {
+      if (signal?.aborted) throw new Error('Job canceled');
+
+      // Bisect hard/problematic windows (>8s) up to 2 levels deep before failing
+      if (depth < 2 && slice.length > sampleRate * 8) {
+        const mid = Math.floor(slice.length / 2);
+        const leftChunks = await inferWindowResilient(
+          transcriber,
+          slice.subarray(0, mid),
+          windowOffsetSec,
+          totalDuration,
+          sampleRate,
+          callOptions,
+          signal,
+          depth + 1,
+        );
+        const rightChunks = await inferWindowResilient(
+          transcriber,
+          slice.subarray(mid),
+          windowOffsetSec + mid / sampleRate,
+          totalDuration,
+          sampleRate,
+          callOptions,
+          signal,
+          depth + 1,
+        );
+        return [...leftChunks, ...rightChunks];
+      }
+
+      throw secondErr instanceof Error ? secondErr : firstErr;
     }
   }
+}
 
-  const segments = normalizeSegments(rawChunks, totalDuration, {
-    maxCharsPerLine: options.maxCharsPerLine,
-    maxLines: options.maxLines,
+async function runWindowedTranscription(params: {
+  totalSamples: number;
+  frameRms: Float32Array;
+  readSlice: (startSample: number, endSample: number) => Promise<Float32Array>;
+  options: TranscribeOptions;
+}): Promise<{ segments: SubtitleSegment[]; durationSec: number }> {
+  const { totalSamples, frameRms, readSlice, options } = params;
+  const sampleRate = 16_000;
+  const computedDuration = Number((totalSamples / sampleRate).toFixed(2));
+  const totalDuration = options.durationSec ?? computedDuration;
+
+  if (options.signal?.aborted) {
+    throw new Error('Job canceled');
+  }
+
+  const transcriber = await ensureWhisperModel(options.modelId, options.onModelProgress);
+  const st = ensureRuntimeEntry(options.modelId);
+  st.inUseCount += 1;
+  st.lastUsedAt = Date.now();
+
+  try {
+    if (options.signal?.aborted) {
+      throw new Error('Job canceled');
+    }
+
+    const windows = buildAdaptiveWindowsFromFrameRms(frameRms, totalSamples, sampleRate);
+    const speechWindows = windows.filter((w) => w.hasSpeechEnergy);
+    const totalSpeechWindows = Math.max(1, speechWindows.length);
+    const skippedSilenceCount = windows.length - speechWindows.length;
+
+    const ckptMeta = {
+      modelId: options.modelId,
+      language: options.language,
+      totalWindows: windows.length,
+      totalSamples,
+    };
+    const resumedMap = await loadCheckpointMap(options.checkpointPath, ckptMeta);
+    await initCheckpointFile(options.checkpointPath, ckptMeta);
+
+    const callOptions: Record<string, unknown> = {
+      return_timestamps: true,
+      chunk_length_s: 30,
+      stride_length_s: 5,
+      task: 'transcribe',
+    };
+    if (options.language && options.language !== 'auto') {
+      callOptions.language = options.language;
+    }
+
+    const rawChunks: RawWhisperChunk[] = [];
+    let processedSpeechIdx = 0;
+
+    for (let w = 0; w < windows.length; w++) {
+      if (options.signal?.aborted) {
+        throw new Error('Job canceled');
+      }
+
+      const win = windows[w];
+      if (!win.hasSpeechEnergy) {
+        continue;
+      }
+
+      // Resume seamlessly from checkpoint if this window already finished in an earlier attempt
+      const cachedWindowChunks = resumedMap.get(w);
+      if (cachedWindowChunks) {
+        rawChunks.push(...cachedWindowChunks);
+        processedSpeechIdx += 1;
+        const donePct = Math.round((processedSpeechIdx / totalSpeechWindows) * 100);
+        options.onTranscribeProgress?.(
+          donePct,
+          `Resumed speech segment ${processedSpeechIdx} of ${totalSpeechWindows} from checkpoint`,
+        );
+        continue;
+      }
+
+      const basePct = Math.round((processedSpeechIdx / totalSpeechWindows) * 100);
+      const skipNote = skippedSilenceCount > 0 ? ` (${skippedSilenceCount} silent skipped)` : '';
+      options.onTranscribeProgress?.(
+        Math.max(5, basePct),
+        totalSpeechWindows === 1
+          ? `Transcribing audio locally with Whisper...${skipNote}`
+          : `Transcribing speech segment ${processedSpeechIdx + 1} of ${totalSpeechWindows}...${skipNote}`,
+      );
+
+      const slice = await readSlice(win.startSample, win.endSample);
+      const windowOffsetSec = win.startSample / sampleRate;
+
+      const windowChunks = await inferWindowResilient(
+        transcriber,
+        slice,
+        windowOffsetSec,
+        totalDuration,
+        sampleRate,
+        callOptions,
+        options.signal,
+      );
+
+      rawChunks.push(...windowChunks);
+      await appendCheckpointWindow(options.checkpointPath, w, windowChunks);
+
+      processedSpeechIdx += 1;
+      st.lastUsedAt = Date.now();
+      const donePct = Math.round((processedSpeechIdx / totalSpeechWindows) * 100);
+      options.onTranscribeProgress?.(
+        donePct,
+        totalSpeechWindows === 1
+          ? 'Completed local Whisper transcription'
+          : `Completed speech segment ${processedSpeechIdx} of ${totalSpeechWindows}`,
+      );
+
+      if (processedSpeechIdx < totalSpeechWindows) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+
+    const segments = normalizeSegments(rawChunks, totalDuration, {
+      maxCharsPerLine: options.maxCharsPerLine,
+      maxLines: options.maxLines,
+    });
+    return { segments, durationSec: totalDuration };
+  } finally {
+    st.inUseCount = Math.max(0, st.inUseCount - 1);
+    st.lastUsedAt = Date.now();
+  }
+}
+
+/**
+ * Streaming disk-backed Whisper transcription: reads only ~2 MB audio windows
+ * on demand so multi-hour HD recordings run with constant low RAM usage and
+ * full per-window checkpoint resumability.
+ */
+export async function transcribePcmFile(
+  pcmPath: string,
+  sampleCount: number,
+  options: TranscribeOptions,
+): Promise<{ segments: SubtitleSegment[]; durationSec: number }> {
+  const handle = await fsp.open(pcmPath, 'r');
+  try {
+    const frameRms = await scanPcmFileFrameRms(handle, sampleCount, 16_000);
+    return await runWindowedTranscription({
+      totalSamples: sampleCount,
+      frameRms,
+      readSlice: (startSample, endSample) => readPcmSliceFromFile(handle, startSample, endSample),
+      options,
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * In-memory transcription helper retained for lightweight callers.
+ */
+export async function transcribePcm16k(
+  pcm16k: Float32Array,
+  options: TranscribeOptions,
+): Promise<{ segments: SubtitleSegment[]; durationSec: number }> {
+  const frameRms = computeInMemoryFrameRms(pcm16k, 16_000);
+  return runWindowedTranscription({
+    totalSamples: pcm16k.length,
+    frameRms,
+    readSlice: async (startSample, endSample) => pcm16k.subarray(startSample, endSample),
+    options,
   });
-  return { segments, durationSec: totalDuration };
 }

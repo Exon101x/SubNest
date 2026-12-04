@@ -16,11 +16,12 @@ import {
 } from '../src/shared/types.ts';
 import {
   DEFAULT_SUBTITLE_STYLE,
+  getAlignmentLabel,
   getPresetStyle,
   SUBTITLE_FONTS,
   type SubtitleStylePresetId,
 } from '../src/shared/subtitleStyles.ts';
-import { getModelLabel } from '../src/shared/whisperModels.ts';
+import { getAllModelDefinitions, getModelLabel } from '../src/shared/whisperModels.ts';
 import { assertPathInside, sanitizeFileName, UPLOADS_DIR } from './storage.ts';
 import { isRegisteredWhisperModel } from './whisperEngine.ts';
 import {
@@ -28,12 +29,17 @@ import {
   buildHelpCard,
   buildJobCanceledCard,
   buildJobQueuedCard,
+  buildJobRestylePickerCard,
   buildModelCard,
   buildStartCard,
   buildStatusCard,
   buildStyleCard,
   escapeHtml,
+  FORMAT_BUNDLES,
   TELEGRAM_PRESETS,
+  type FormatBundleId,
+  type ModelTabId,
+  type StyleTabId,
   type TelegramPresetId,
 } from './telegramUi.ts';
 
@@ -79,7 +85,10 @@ export interface TelegramBotHooks {
   getChatPreferences: (chatId: string) => ChatPreferences;
   updateChatPreferences: (chatId: string, updater: (prev: ChatPreferences) => ChatPreferences) => ChatPreferences;
   getJobsForChat: (chatId: string) => JobRecord[];
+  getChatJobById: (chatId: string, jobId: string) => JobRecord | null;
   getQueueDepth: () => number;
+  canRetryChatJob: (chatId: string, jobId: string) => boolean;
+  canReburnChatJob: (chatId: string, jobId: string) => boolean;
   enqueueTelegramJob: (params: {
     chatId: string;
     senderName: string;
@@ -96,8 +105,24 @@ export interface TelegramBotHooks {
   }) => JobRecord;
   cancelLatestChatJob: (chatId: string) => JobRecord | null;
   cancelChatJobById: (chatId: string, jobId: string) => JobRecord | null;
+  retryChatJobById: (
+    chatId: string,
+    jobId: string,
+    statusMessageId?: number,
+  ) => { job: JobRecord | null; error?: string };
+  restyleChatJobById: (
+    chatId: string,
+    jobId: string,
+    styleOverride: Partial<SubtitleStyle>,
+    reburnMp4: boolean,
+  ) => Promise<{ job: JobRecord | null; error?: string }>;
   onStatusChanged: (status: BotStatus) => void;
   onLog: (level: 'info' | 'warn' | 'error', message: string, jobId?: string) => void;
+}
+
+function parseBotCommand(rawText: string): string | null {
+  const match = rawText.trim().match(/^\/([a-z0-9_]+)(?:@[a-z0-9_]+)?(?:\s|$)/i);
+  return match ? match[1].toLowerCase() : null;
 }
 
 export class TelegramBotService {
@@ -280,13 +305,13 @@ export class TelegramBotService {
       // Register bot commands in Telegram UI
       await this.apiCall('setMyCommands', {
         commands: [
-          { command: 'start', description: 'Welcome & current local Whisper settings' },
-          { command: 'format', description: 'Choose subtitle formats (SRT, VTT, ASS, TXT, JSON, MP4)' },
-          { command: 'style', description: 'Customize subtitle font, color, box & placement' },
-          { command: 'model', description: 'Select Whisper model (Tiny to Large v3 Turbo) & language' },
-          { command: 'status', description: 'Check your active transcription jobs & queue' },
+          { command: 'start', description: 'Home menu, 4 presets & active Whisper settings' },
+          { command: 'format', description: 'Toggle subtitle outputs (SRT, VTT, ASS, TXT, JSON, MP4)' },
+          { command: 'style', description: '4-tab subtitle design studio & 9-point placement' },
+          { command: 'model', description: 'Choose Standard/High-Scale/Custom models & 15 languages' },
+          { command: 'status', description: 'Live job queue, progress, retry & cancel' },
           { command: 'cancel', description: 'Cancel your latest queued or active job' },
-          { command: 'help', description: 'Supported media types & privacy details' },
+          { command: 'help', description: 'Supported media types, limits & privacy info' },
         ],
       }).catch(() => {});
 
@@ -370,15 +395,61 @@ export class TelegramBotService {
     return allowed.includes(chatId);
   }
 
+  private buildMenuCard(
+    target: string,
+    chatId: string,
+    prefs: ChatPreferences,
+    settings: BotSettings,
+  ): { text: string; replyMarkup: Record<string, unknown> } | null {
+    if (target === 'start') {
+      return buildStartCard(prefs, settings.autoDeleteSourceMedia, settings.customModels);
+    }
+    if (target === 'format') {
+      return buildFormatCard(prefs);
+    }
+    if (target === 'model' || target === 'model:m' || target === 'model:l') {
+      const tab: ModelTabId = target === 'model:l' ? 'languages' : 'models';
+      return buildModelCard(prefs, settings.customModels, tab);
+    }
+    if (
+      target === 'style' ||
+      target === 'style:p' ||
+      target === 'style:t' ||
+      target === 'style:a' ||
+      target === 'style:c'
+    ) {
+      const tabMap: Record<string, StyleTabId> = {
+        style: 'presets',
+        'style:p': 'presets',
+        'style:t': 'type',
+        'style:a': 'position',
+        'style:c': 'colors',
+      };
+      return buildStyleCard(prefs, tabMap[target] ?? 'presets');
+    }
+    if (target === 'status') {
+      return buildStatusCard(
+        this.hooks.getJobsForChat(chatId),
+        this.hooks.getQueueDepth(),
+        settings.customModels,
+      );
+    }
+    if (target === 'help') {
+      return buildHelpCard(settings.autoDeleteSourceMedia, settings.maxDurationMinutes);
+    }
+    return null;
+  }
+
   private async handleCallback(query: TelegramCallbackQuery): Promise<void> {
     const chatId = query.message ? String(query.message.chat.id) : null;
     const messageId = query.message?.message_id;
     const data = query.data ?? '';
 
-    const answerCallback = async (toast?: string) => {
+    const answerCallback = async (toast?: string, showAlert = false) => {
       await this.apiCall('answerCallbackQuery', {
         callback_query_id: query.id,
-        ...(toast ? { text: toast } : {}),
+        ...(toast ? { text: toast.slice(0, 190) } : {}),
+        ...(showAlert ? { show_alert: true } : {}),
       }).catch(() => {});
     };
 
@@ -389,6 +460,31 @@ export class TelegramBotService {
 
     const settings = this.hooks.getSettings();
 
+    // 1. Receipt-preserving spawn (sends a NEW menu message instead of overwriting a job card)
+    if (data.startsWith('open:')) {
+      const target = data.slice(5);
+      const prefs = this.hooks.getChatPreferences(chatId);
+      const card = this.buildMenuCard(target, chatId, prefs, settings);
+      await answerCallback();
+      if (card) {
+        await this.sendMessage(chatId, card.text, card.replyMarkup);
+      }
+      return;
+    }
+
+    // 2. In-place menu navigation (edits current menu card cleanly)
+    if (data.startsWith('nav:')) {
+      const target = data.slice(4);
+      const prefs = this.hooks.getChatPreferences(chatId);
+      const card = this.buildMenuCard(target, chatId, prefs, settings);
+      await answerCallback(target === 'status' ? 'Queue refreshed' : undefined);
+      if (card) {
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+      }
+      return;
+    }
+
+    // 3. Home 2x2 one-tap presets (including High-Scale Studio)
     if (data.startsWith('preset:')) {
       const presetId = data.slice(7) as TelegramPresetId;
       const preset = TELEGRAM_PRESETS[presetId];
@@ -399,60 +495,125 @@ export class TelegramBotService {
 
       const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
         ...prev,
-        model: preset.model,
+        model: isRegisteredWhisperModel(preset.model) ? preset.model : prev.model,
         formats: [...preset.formats],
       }));
 
       await answerCallback(`Applied ${preset.shortLabel}`);
-      const card = buildStartCard(updated, settings.autoDeleteSourceMedia);
+      const card = buildStartCard(updated, settings.autoDeleteSourceMedia, settings.customModels);
       await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
       return;
     }
 
-    if (data.startsWith('nav:')) {
-      const target = data.slice(4);
-      const prefs = this.hooks.getChatPreferences(chatId);
-      await answerCallback();
+    // 4. Format-only quick bundles (stays inside Format card without changing Whisper model!)
+    if (data.startsWith('fbundle:')) {
+      const bundleId = data.slice(8) as FormatBundleId;
+      const bundle = FORMAT_BUNDLES[bundleId];
+      if (!bundle) {
+        await answerCallback();
+        return;
+      }
 
-      if (target === 'start') {
-        const card = buildStartCard(prefs, settings.autoDeleteSourceMedia);
-        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
-        return;
-      }
-      if (target === 'format') {
-        const card = buildFormatCard(prefs);
-        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
-        return;
-      }
-      if (target === 'model') {
-        const card = buildModelCard(prefs, settings.customModels);
-        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
-        return;
-      }
-      if (target === 'style') {
-        const card = buildStyleCard(prefs);
-        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
-        return;
-      }
-      if (target === 'status') {
-        const card = buildStatusCard(
-          this.hooks.getJobsForChat(chatId),
-          this.hooks.getQueueDepth(),
-        );
-        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
-        return;
-      }
-      if (target === 'help') {
-        const card = buildHelpCard(settings.autoDeleteSourceMedia);
-        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
-        return;
-      }
+      const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
+        ...prev,
+        formats: [...bundle.formats],
+      }));
+
+      await answerCallback(`Formats set to ${bundle.label}`);
+      const card = buildFormatCard(updated);
+      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
       return;
     }
 
-    if (data.startsWith('style:')) {
-      const rest = data.slice(6);
+    // 5. Individual format toggles
+    if (data.startsWith('fmt:')) {
+      const fmt = data.slice(4) as SubtitleFormat;
+      const valid: SubtitleFormat[] = ['srt', 'vtt', 'ass', 'txt', 'json', 'burned_mp4'];
+      if (!valid.includes(fmt)) {
+        await answerCallback();
+        return;
+      }
+
+      const currentPrefs = this.hooks.getChatPreferences(chatId);
+      if (currentPrefs.formats.length === 1 && currentPrefs.formats[0] === fmt) {
+        await answerCallback('At least one subtitle output format must stay enabled.', true);
+        return;
+      }
+
+      const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
+        const has = prev.formats.includes(fmt);
+        const nextFormats = has
+          ? prev.formats.filter((f) => f !== fmt)
+          : [...prev.formats, fmt];
+        return { ...prev, formats: nextFormats.length > 0 ? nextFormats : ['srt'] };
+      });
+
+      const isNowOn = updated.formats.includes(fmt);
+      await answerCallback(`${FORMAT_META[fmt].shortLabel} ${isNowOn ? 'enabled' : 'disabled'}`);
+      const card = buildFormatCard(updated);
+      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+      return;
+    }
+
+    // 6. Whisper model selection (compact index `m:<idx>` + legacy `model:<id>`)
+    if (data.startsWith('m:') || data.startsWith('model:')) {
+      const allModels = getAllModelDefinitions(settings.customModels);
+      let targetModelId: string | null = null;
+
+      if (data.startsWith('m:')) {
+        const idx = Number(data.slice(2));
+        if (Number.isInteger(idx) && idx >= 0 && idx < allModels.length) {
+          targetModelId = allModels[idx].id;
+        }
+      } else {
+        targetModelId = data.slice(6).trim();
+      }
+
+      if (!targetModelId || !isRegisteredWhisperModel(targetModelId)) {
+        await answerCallback('Model is no longer registered', true);
+        const prefs = this.hooks.getChatPreferences(chatId);
+        const card = buildModelCard(prefs, settings.customModels, 'models');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
+      }
+
+      const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
+        ...prev,
+        model: targetModelId!,
+      }));
+      await answerCallback(`Model: ${getModelLabel(updated.model, settings.customModels)}`);
+      const card = buildModelCard(updated, settings.customModels, 'models');
+      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+      return;
+    }
+
+    // 7. Language selection (all 15 supported languages, stays on Languages tab)
+    if (data.startsWith('lang:')) {
+      const code = data.slice(5);
+      const match = SUPPORTED_LANGUAGES.find((l) => l.code === code);
+      if (!match) {
+        await answerCallback();
+        return;
+      }
+      const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
+        ...prev,
+        language: code,
+      }));
+      await answerCallback(`Language: ${match.label}`);
+      const card = buildModelCard(updated, settings.customModels, 'languages');
+      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+      return;
+    }
+
+    // 8. Full 4-tab Subtitle Style controls (`st:*` + legacy `style:*`)
+    if (data.startsWith('st:') || data.startsWith('style:')) {
+      const rest = data.startsWith('st:') ? data.slice(3) : data.slice(6);
       const sizeSteps = [18, 22, 26, 30, 36];
+      const charSteps = [28, 36, 42, 48];
+      const lineSteps: Array<1 | 2 | 3> = [1, 2, 3];
+      const marginSteps = [24, 48, 72, 96];
+      const opacitySteps = [45, 70, 85];
+      const outlineSteps = [0, 2, 3, 4];
 
       if (rest.startsWith('preset:')) {
         const presetId = rest.slice(7) as Exclude<SubtitleStylePresetId, 'custom'>;
@@ -462,10 +623,21 @@ export class TelegramBotService {
             subtitleStyle: getPresetStyle(presetId),
           }));
           await answerCallback(`Applied ${presetId.replace('_', ' ')} style`);
-          const card = buildStyleCard(updated);
+          const card = buildStyleCard(updated, 'presets');
           await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
           return;
         }
+      }
+
+      if (rest === 'reset') {
+        const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
+          ...prev,
+          subtitleStyle: { ...settings.defaultSubtitleStyle },
+        }));
+        await answerCallback('Reset to default subtitle style');
+        const card = buildStyleCard(updated, 'presets');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
       }
 
       if (rest === 'font') {
@@ -479,7 +651,7 @@ export class TelegramBotService {
           };
         });
         await answerCallback(`Font: ${updated.subtitleStyle?.fontFamily}`);
-        const card = buildStyleCard(updated);
+        const card = buildStyleCard(updated, 'type');
         await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
         return;
       }
@@ -494,14 +666,71 @@ export class TelegramBotService {
           };
         });
         await answerCallback(`Size: ${updated.subtitleStyle?.fontSize}px`);
-        const card = buildStyleCard(updated);
+        const card = buildStyleCard(updated, 'type');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
+      }
+
+      if (rest === 'bold' || rest === 'italic' || rest === 'caps') {
+        const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
+          const cur = prev.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+          return {
+            ...prev,
+            subtitleStyle: {
+              ...cur,
+              presetId: 'custom',
+              ...(rest === 'bold' ? { bold: !cur.bold } : {}),
+              ...(rest === 'italic' ? { italic: !cur.italic } : {}),
+              ...(rest === 'caps' ? { uppercase: !cur.uppercase } : {}),
+            },
+          };
+        });
+        const s = updated.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+        const label =
+          rest === 'bold'
+            ? `Bold ${s.bold ? 'ON' : 'OFF'}`
+            : rest === 'italic'
+              ? `Italic ${s.italic ? 'ON' : 'OFF'}`
+              : `ALL CAPS ${s.uppercase ? 'ON' : 'OFF'}`;
+        await answerCallback(label);
+        const card = buildStyleCard(updated, 'type');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
+      }
+
+      if (rest === 'chars') {
+        const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
+          const cur = prev.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+          const nextChars = charSteps.find((n) => n > cur.maxCharsPerLine) ?? charSteps[0];
+          return {
+            ...prev,
+            subtitleStyle: { ...cur, presetId: 'custom', maxCharsPerLine: nextChars },
+          };
+        });
+        await answerCallback(`Max chars/line: ${updated.subtitleStyle?.maxCharsPerLine}`);
+        const card = buildStyleCard(updated, 'type');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
+      }
+
+      if (rest === 'lines') {
+        const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
+          const cur = prev.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+          const nextLines = lineSteps.find((n) => n > cur.maxLines) ?? lineSteps[0];
+          return {
+            ...prev,
+            subtitleStyle: { ...cur, presetId: 'custom', maxLines: nextLines },
+          };
+        });
+        await answerCallback(`Max lines/cue: ${updated.subtitleStyle?.maxLines}`);
+        const card = buildStyleCard(updated, 'type');
         await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
         return;
       }
 
       if (rest.startsWith('align:')) {
         const alignNum = Number(rest.slice(6)) as SubtitleAlignment;
-        if ([2, 5, 8].includes(alignNum)) {
+        if (alignNum >= 1 && alignNum <= 9 && Number.isInteger(alignNum)) {
           const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
             const cur = prev.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
             return {
@@ -509,11 +738,26 @@ export class TelegramBotService {
               subtitleStyle: { ...cur, presetId: 'custom', alignment: alignNum },
             };
           });
-          await answerCallback(`Placement updated`);
-          const card = buildStyleCard(updated);
+          await answerCallback(`Position: ${getAlignmentLabel(alignNum)}`);
+          const card = buildStyleCard(updated, 'position');
           await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
           return;
         }
+      }
+
+      if (rest === 'margin') {
+        const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
+          const cur = prev.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+          const nextMargin = marginSteps.find((n) => n > cur.marginV) ?? marginSteps[0];
+          return {
+            ...prev,
+            subtitleStyle: { ...cur, presetId: 'custom', marginV: nextMargin },
+          };
+        });
+        await answerCallback(`Vertical margin: ${updated.subtitleStyle?.marginV}px`);
+        const card = buildStyleCard(updated, 'position');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
       }
 
       if (rest.startsWith('color:')) {
@@ -526,8 +770,8 @@ export class TelegramBotService {
               subtitleStyle: { ...cur, presetId: 'custom', textColor: hex },
             };
           });
-          await answerCallback(`Color set to ${hex}`);
-          const card = buildStyleCard(updated);
+          await answerCallback(`Text color: ${hex}`);
+          const card = buildStyleCard(updated, 'colors');
           await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
           return;
         }
@@ -543,16 +787,56 @@ export class TelegramBotService {
               ...cur,
               presetId: 'custom',
               backgroundMode: enableBox ? 'box' : 'outline',
-              backgroundOpacity: enableBox ? Math.max(60, cur.backgroundOpacity || 75) : 0,
+              backgroundOpacity: enableBox ? Math.max(60, cur.backgroundOpacity || 70) : 0,
             },
           };
         });
         await answerCallback(
           updated.subtitleStyle?.backgroundMode === 'box'
-            ? 'Background box enabled'
-            : 'Outline mode enabled',
+            ? 'Backdrop: Semi-transparent Box'
+            : 'Backdrop: Crisp Outline',
         );
-        const card = buildStyleCard(updated);
+        const card = buildStyleCard(updated, 'colors');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
+      }
+
+      if (rest === 'opacity') {
+        const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
+          const cur = prev.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+          const nextOpacity = opacitySteps.find((n) => n > cur.backgroundOpacity) ?? opacitySteps[0];
+          return {
+            ...prev,
+            subtitleStyle: {
+              ...cur,
+              presetId: 'custom',
+              backgroundMode: 'box',
+              backgroundOpacity: nextOpacity,
+            },
+          };
+        });
+        await answerCallback(`Box opacity: ${updated.subtitleStyle?.backgroundOpacity}%`);
+        const card = buildStyleCard(updated, 'colors');
+        await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+        return;
+      }
+
+      if (rest === 'outline') {
+        const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
+          const cur = prev.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+          const nextOutline = outlineSteps.find((n) => n > cur.outlineWidth) ?? outlineSteps[0];
+          return {
+            ...prev,
+            subtitleStyle: {
+              ...cur,
+              presetId: 'custom',
+              backgroundMode: 'outline',
+              outlineWidth: nextOutline,
+            },
+          };
+        });
+        await answerCallback(`Outline width: ${updated.subtitleStyle?.outlineWidth}px`);
+        const card = buildStyleCard(updated, 'colors');
         await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
         return;
       }
@@ -561,8 +845,9 @@ export class TelegramBotService {
       return;
     }
 
-    if (data.startsWith('job:cancel:')) {
-      const jobId = data.slice(11).trim();
+    // 9. Cancel active or queued job (`jc:<jobId>` + legacy `job:cancel:<jobId>`)
+    if (data.startsWith('jc:') || data.startsWith('job:cancel:')) {
+      const jobId = data.startsWith('jc:') ? data.slice(3).trim() : data.slice(11).trim();
       const canceled = this.hooks.cancelChatJobById(chatId, jobId);
       if (canceled) {
         await answerCallback(`Canceled ${canceled.fileName}`);
@@ -574,60 +859,115 @@ export class TelegramBotService {
       return;
     }
 
-    if (data.startsWith('fmt:')) {
-      const fmt = data.slice(4) as SubtitleFormat;
-      const valid: SubtitleFormat[] = ['srt', 'vtt', 'ass', 'txt', 'json', 'burned_mp4'];
-      if (!valid.includes(fmt)) {
-        await answerCallback();
-        return;
-      }
-
-      const updated = this.hooks.updateChatPreferences(chatId, (prev) => {
-        const has = prev.formats.includes(fmt);
-        let nextFormats = has
-          ? prev.formats.filter((f) => f !== fmt)
-          : [...prev.formats, fmt];
-        if (nextFormats.length === 0) {
-          nextFormats = ['srt'];
+    // 10. One-tap Retry on failed job (`jr:<jobId>`) — spawns fresh tracking card!
+    if (data.startsWith('jr:')) {
+      const jobId = data.slice(3).trim();
+      const trackingMsgId = await this.sendMessage(
+        chatId,
+        '<b>Retrying Job...</b>\n<i>Re-queuing media into local Whisper worker pool...</i>',
+      );
+      const res = this.hooks.retryChatJobById(chatId, jobId, trackingMsgId);
+      if (!res.job) {
+        await answerCallback(res.error || 'Unable to retry this job', true);
+        if (trackingMsgId) {
+          await this.editMessage(
+            chatId,
+            trackingMsgId,
+            `<b>Retry Unavailable</b>\n${escapeHtml(res.error || 'Source media is no longer available locally.')}`,
+            { inline_keyboard: [[{ text: '← Home', callback_data: 'nav:start' }]] },
+          );
         }
-        return { ...prev, formats: nextFormats };
-      });
+        return;
+      }
 
-      await answerCallback(`Updated ${FORMAT_META[fmt].shortLabel}`);
-      const card = buildFormatCard(updated);
-      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+      await answerCallback(`Re-queued ${res.job.fileName}`);
+      if (trackingMsgId) {
+        const queuedCard = buildJobQueuedCard(
+          res.job,
+          this.hooks.getQueueDepth(),
+          settings.customModels,
+        );
+        await this.editMessage(chatId, trackingMsgId, queuedCard.text, queuedCard.replyMarkup);
+      }
       return;
     }
 
-    if (data.startsWith('model:')) {
-      const model = data.slice(6).trim();
-      if (!isRegisteredWhisperModel(model)) {
-        await answerCallback('Model is no longer available');
+    // 11. Open Quick Restyle picker for a completed job (`jrs:<jobId>`) in a NEW message
+    if (data.startsWith('jrs:')) {
+      const jobId = data.slice(4).trim();
+      const job = this.hooks.getChatJobById(chatId, jobId);
+      if (!job || job.status !== 'completed') {
+        await answerCallback('Completed job record is no longer available.', true);
         return;
       }
-      const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
-        ...prev,
-        model,
-      }));
-      await answerCallback(`Model set to ${getModelLabel(updated.model, settings.customModels)}`);
-      const card = buildModelCard(updated, settings.customModels);
-      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+      await answerCallback();
+      const canReburn = this.hooks.canReburnChatJob(chatId, jobId);
+      const pickerCard = buildJobRestylePickerCard(job, canReburn);
+      await this.sendMessage(chatId, pickerCard.text, pickerCard.replyMarkup);
       return;
     }
 
-    if (data.startsWith('lang:')) {
-      const code = data.slice(5);
-      if (!SUPPORTED_LANGUAGES.some((l) => l.code === code)) {
-        await answerCallback();
+    // 12. Apply Quick Restyle preset or latest chat style (`jra:<jobId>:<presetCode>:<0|1>`)
+    if (data.startsWith('jra:')) {
+      const parts = data.slice(4).split(':');
+      const jobId = parts[0]?.trim() ?? '';
+      const presetCode = parts[1] ?? 'cur';
+      const reburn = parts[2] === '1';
+
+      const prefs = this.hooks.getChatPreferences(chatId);
+      const presetMap: Record<string, Partial<SubtitleStyle>> = {
+        cur: prefs.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE,
+        cla: getPresetStyle('classic'),
+        cin: getPresetStyle('cinema'),
+        box: getPresetStyle('creator_box'),
+        min: getPresetStyle('minimal'),
+      };
+      const styleOverride = presetMap[presetCode];
+      if (!jobId || !styleOverride) {
+        await answerCallback('Invalid restyle action');
         return;
       }
-      const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
-        ...prev,
-        language: code,
-      }));
-      await answerCallback(`Language set to ${code === 'auto' ? 'Auto' : code.toUpperCase()}`);
-      const card = buildModelCard(updated, settings.customModels);
-      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+
+      await answerCallback(reburn ? 'Restyling & re-burning MP4...' : 'Restyling subtitles...');
+      await this.editMessage(
+        chatId,
+        messageId,
+        `<b>Restyling Subtitles...</b>\n<i>${reburn ? 'Updating ASS/VTT/SRT & re-burning MP4 locally with FFmpeg...' : 'Refreshing styled SRT, WebVTT & ASS without re-running Whisper...'}</i>`,
+      );
+
+      const res = await this.hooks.restyleChatJobById(chatId, jobId, styleOverride, reburn);
+      if (!res.job) {
+        await this.editMessage(
+          chatId,
+          messageId,
+          `<b>Restyle Failed</b>\n${escapeHtml(res.error || 'Could not restyle this job.')}`,
+          { inline_keyboard: [[{ text: '← Home', callback_data: 'nav:start' }]] },
+        );
+        return;
+      }
+
+      const appliedStyle = res.job.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
+      await this.editMessage(
+        chatId,
+        messageId,
+        [
+          '<b>Restyled Files Sent</b>',
+          `<code>${escapeHtml(res.job.fileName)}</code>`,
+          '',
+          `<b>Applied:</b> <code>${escapeHtml(appliedStyle.fontFamily)} · ${appliedStyle.fontSize}px · ${escapeHtml(getAlignmentLabel(appliedStyle.alignment))}</code>`,
+          reburn
+            ? '<i>Delivered updated SRT, VTT, ASS &amp; re-burned MP4 video.</i>'
+            : '<i>Delivered updated styled SRT, VTT &amp; ASS files.</i>',
+        ].join('\n'),
+        {
+          inline_keyboard: [
+            [
+              { text: 'Restyle Again', callback_data: `jrs:${res.job.id}` },
+              { text: '← Home', callback_data: 'nav:start' },
+            ],
+          ],
+        },
+      );
       return;
     }
 
@@ -648,55 +988,59 @@ export class TelegramBotService {
     }
 
     const text = (msg.text ?? '').trim();
+    const command = parseBotCommand(text);
     const prefs = this.hooks.getChatPreferences(chatId);
     const settings = this.hooks.getSettings();
 
-    if (text.startsWith('/start')) {
-      const card = buildStartCard(prefs, settings.autoDeleteSourceMedia);
+    if (command === 'start') {
+      const card = buildStartCard(prefs, settings.autoDeleteSourceMedia, settings.customModels);
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }
 
-    if (text.startsWith('/help')) {
-      const card = buildHelpCard(settings.autoDeleteSourceMedia);
+    if (command === 'help') {
+      const card = buildHelpCard(settings.autoDeleteSourceMedia, settings.maxDurationMinutes);
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }
 
-    if (text.startsWith('/format')) {
+    if (command === 'format') {
       const card = buildFormatCard(prefs);
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }
 
-    if (text.startsWith('/style')) {
-      const card = buildStyleCard(prefs);
+    if (command === 'style') {
+      const card = buildStyleCard(prefs, 'presets');
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }
 
-    if (text.startsWith('/model') || text.startsWith('/settings')) {
-      const card = buildModelCard(prefs, settings.customModels);
+    if (command === 'model' || command === 'settings') {
+      const card = buildModelCard(prefs, settings.customModels, 'models');
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }
 
-    if (text.startsWith('/status')) {
+    if (command === 'status') {
       const card = buildStatusCard(
         this.hooks.getJobsForChat(chatId),
         this.hooks.getQueueDepth(),
+        settings.customModels,
       );
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }
 
-    if (text.startsWith('/cancel')) {
+    if (command === 'cancel') {
       const canceled = this.hooks.cancelLatestChatJob(chatId);
       if (canceled) {
         const card = buildJobCanceledCard(canceled.fileName);
         await this.sendMessage(chatId, card.text, card.replyMarkup);
       } else {
-        await this.sendMessage(chatId, 'No active or queued job found to cancel.');
+        await this.sendMessage(chatId, 'No active or queued job found to cancel.', {
+          inline_keyboard: [[{ text: '← Home', callback_data: 'nav:start' }]],
+        });
       }
       return;
     }
@@ -704,10 +1048,20 @@ export class TelegramBotService {
     // Check incoming media payloads
     const media = this.extractMediaAttachment(msg);
     if (!media) {
-      if (text && !text.startsWith('/')) {
+      if (text) {
         await this.sendMessage(
           chatId,
-          'Send a video, audio file, or voice note to generate subtitles locally. Use <code>/format</code> or <code>/model</code> to configure options.',
+          command
+            ? `Unknown command <code>/${escapeHtml(command)}</code>. Tap below to open the home menu or send any audio/video file.`
+            : 'Send a video, audio file, or voice note to generate subtitles locally. Use <code>/format</code>, <code>/style</code>, or <code>/model</code> to configure options.',
+          {
+            inline_keyboard: [
+              [
+                { text: 'Open Home Menu', callback_data: 'nav:start' },
+                { text: 'Help & Limits', callback_data: 'nav:help' },
+              ],
+            ],
+          },
         );
       }
       return;
@@ -716,7 +1070,8 @@ export class TelegramBotService {
     if (media.fileSizeBytes > MAX_BOT_API_BYTES) {
       await this.sendMessage(
         chatId,
-        '<b>File Too Large</b>\nThis file exceeds Telegram Bot API\'s <code>20 MB</code> download limit. Please compress the video or send the audio track.',
+        '<b>File Too Large</b>\nThis file exceeds Telegram Bot API\'s <code>20 MB</code> download limit. Please compress the video, send just the audio track, or upload up to <code>512 MB</code> via the SubNest web console.',
+        { inline_keyboard: [[{ text: 'Help & Limits', callback_data: 'open:help' }]] },
       );
       return;
     }
@@ -777,7 +1132,11 @@ export class TelegramBotService {
       });
 
       if (statusMsgId) {
-        const queuedCard = buildJobQueuedCard(job, this.hooks.getQueueDepth());
+        const queuedCard = buildJobQueuedCard(
+          job,
+          this.hooks.getQueueDepth(),
+          settings.customModels,
+        );
         await this.editMessage(chatId, statusMsgId, queuedCard.text, queuedCard.replyMarkup);
       }
     } catch (err) {
@@ -787,10 +1146,13 @@ export class TelegramBotService {
       const errorMsg = this.redactToken(err instanceof Error ? err.message : 'Download failed');
       this.hooks.onLog('error', `Failed to ingest Telegram media from ${senderName}: ${errorMsg}`);
       const failureText = `<b>Could Not Enqueue Media</b>\n${escapeHtml(errorMsg)}`;
+      const failureMarkup = {
+        inline_keyboard: [[{ text: 'Open Home Menu', callback_data: 'open:start' }]],
+      };
       if (statusMsgId) {
-        await this.editMessage(chatId, statusMsgId, failureText);
+        await this.editMessage(chatId, statusMsgId, failureText, failureMarkup);
       } else {
-        await this.sendMessage(chatId, failureText);
+        await this.sendMessage(chatId, failureText, failureMarkup);
       }
     }
   }
@@ -842,9 +1204,11 @@ export class TelegramBotService {
       const mime = (msg.document.mime_type ?? '').toLowerCase();
       const name = msg.document.file_name ?? `file_${msg.message_id}`;
       const isVideo =
-        mime.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(name);
+        mime.startsWith('video/') ||
+        /\.(mp4|mov|mkv|webm|avi|m4v|ts|mts|m2ts|flv|wmv|3gp)$/i.test(name);
       const isAudio =
-        mime.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|oga|flac|aac|opus)$/i.test(name);
+        mime.startsWith('audio/') ||
+        /\.(mp3|wav|m4a|ogg|oga|flac|aac|opus|wma)$/i.test(name);
       if (isVideo || isAudio) {
         return {
           fileId: msg.document.file_id,

@@ -1,0 +1,39 @@
+services:
+  subnest:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: subnest
+    restart: unless-stopped
+    ports:
+      - "${SUBNEST_BIND_IP:-127.0.0.1}:${PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      SUBNEST_DATA_DIR: /data
+      SUBNEST_CACHE_DIR: /cache
+    volumes:
+      - subnest_data:/data
+      - subnest_whisper_cache:/cache
+
+  # Optional zero-signup Cloudflare Quick Tunnel:
+  # Run: docker compose --profile tunnel up -d
+  # Then: docker compose logs -f cloudflared
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: subnest-tunnel
+    profiles:
+      - tunnel
+    restart: unless-stopped
+    depends_on:
+      subnest:
+        condition: service_healthy
+    command: tunnel --no-autoupdate --url http://subnest:3000
+
+volumes:
+  subnest_data:
+  subnest_whisper_cache:

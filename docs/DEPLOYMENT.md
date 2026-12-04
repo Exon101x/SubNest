@@ -1,71 +1,150 @@
-# Self-Hosting & Production Deployment Guide
+# Any-Machine Setup & Self-Hosting Deployment Guide
 
-This guide covers deploying **SubNest** on Linux VPS servers, bare-metal hosts, or Docker containers with HTTPS, WebSocket streaming (`/ws`), and console security.
+Run **SubNest** reliably on **Linux (x64 / ARM64)**, **macOS (Intel / Apple Silicon)**, **Windows 10/11**, **WSL2**, **Docker / Docker Compose**, or production Linux servers with HTTPS and WebSocket (`/ws`) streaming.
+
+> Just want to test SubNest in your browser for free without installing anything? [**Read the Google Colab & Kaggle Cloud Guide →**](./CLOUD_NOTEBOOKS.md)
 
 ---
 
 ## 1. System Requirements
 
 ### Minimum (Standard Models: Tiny / Base)
-- **CPU**: 2 vCPU
+- **CPU**: 2 vCPU (x86_64 or ARM64)
 - **RAM**: 2 GB
-- **Disk**: 5 GB free (OS + Node + cached weights + temporary media)
+- **Disk**: 5 GB free
 - **Software**: Node.js `>= 20.19` (Node 22 LTS recommended), `ffmpeg` + `ffprobe` (compiled with `libass`, `libfreetype`, `libx264`)
 
 ### Recommended (High-Scale Models: Small / Medium / Large v3 Turbo)
-- **CPU**: 4–8 vCPU (AVX2 / ARM Neon accelerates ONNX CPU inference significantly)
-- **RAM**: 4–8 GB (or 12–16 GB if running `onnx-community/whisper-large-v3-ONNX` 1.55B)
+- **CPU**: 4–8 vCPU (AVX2 on x86_64 or Neon on Apple Silicon / ARM64)
+- **RAM**: 4–8 GB (or 12–16 GB for custom `whisper-large-v3-ONNX` 1.55B)
 - **Disk**: 15–20 GB free
 
 ---
 
-## 2. Installing Host Dependencies
+## 2. Quick Setup by Operating System
 
-### Ubuntu / Debian
+### Option A — Docker & Docker Compose *(Easiest on Any OS)*
+
+SubNest ships with a hardened multi-stage [`Dockerfile`](../Dockerfile) (non-root user, FFmpeg with `libass`, DejaVu/Liberation/Noto caption fonts, and automatic `/api/health` checks) and [`docker-compose.yml`](../docker-compose.yml):
 
 ```bash
-# 1. Install FFmpeg, Fontconfig, and standard caption fonts
-sudo apt-get update
-sudo apt-get install -y ffmpeg fontconfig fonts-dejavu-core fonts-liberation fonts-noto-core
+git clone https://github.com/Exon101x/subnest.git
+cd subnest
+cp .env.example .env
+# Edit .env to add optional TELEGRAM_BOT_TOKEN and ADMIN_PASSCODE
 
-# 2. Verify libass support for burned-in MP4 subtitles
-ffmpeg -filters 2>/dev/null | grep -E " ass | subtitles "
-
-# 3. Refresh font cache
-fc-cache -fv
+docker compose up -d --build
 ```
 
-### macOS (Homebrew)
+**Want an instant public HTTPS URL with zero domain setup?** Launch the optional bundled Cloudflare Quick Tunnel sidecar:
 
 ```bash
-brew install node@22 ffmpeg
+docker compose --profile tunnel up -d --build
+docker compose logs -f cloudflared
+```
+
+> **Tip**: Always set `ADMIN_PASSCODE` in `.env` before starting the `--profile tunnel` sidecar.
+
+---
+
+### Option B — Linux (Ubuntu / Debian / Fedora / Arch / WSL2 / Raspberry Pi ARM64)
+
+1. Install Node.js 22 LTS, FFmpeg, and standard caption fonts:
+
+```bash
+# Ubuntu / Debian / WSL2 / Raspberry Pi OS (64-bit)
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs ffmpeg fontconfig fonts-dejavu-core fonts-liberation fonts-noto-core
+fc-cache -fv
+
+# Fedora / RHEL
+sudo dnf install -y nodejs ffmpeg fontconfig dejavu-sans-fonts liberation-sans-fonts google-noto-sans-fonts
+
+# Arch / Manjaro
+sudo pacman -S --needed nodejs npm ffmpeg fontconfig ttf-dejavu ttf-liberation noto-fonts
+```
+
+2. Run SubNest's one-command setup and launcher:
+
+```bash
+git clone https://github.com/Exon101x/subnest.git
+cd subnest
+bash scripts/setup.sh
+bash scripts/start.sh
 ```
 
 ---
 
-## 3. Environment Configuration
+### Option C — macOS (Apple Silicon M1–M4 & Intel)
 
-Create a `.env` file in the project root (never commit `.env` to Git):
+```bash
+brew install node@22 ffmpeg
+
+git clone https://github.com/Exon101x/subnest.git
+cd subnest
+bash scripts/setup.sh
+bash scripts/start.sh
+```
+
+---
+
+### Option D — Windows 10 / 11 (Native PowerShell)
+
+1. Install Node.js 22 LTS and FFmpeg via `winget` (then open a new PowerShell window so `PATH` refreshes):
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+winget install Gyan.FFmpeg
+```
+
+2. Clone and launch with SubNest's PowerShell scripts:
+
+```powershell
+git clone https://github.com/Exon101x/subnest.git
+cd subnest
+.\scripts\setup.ps1
+.\scripts\start.ps1
+```
+
+> If you use a portable FFmpeg build instead of `PATH`, set `FFMPEG_PATH` and `FFPROBE_PATH` in `.env` (for example `FFMPEG_PATH="C:\tools\ffmpeg\bin\ffmpeg.exe"`).
+
+---
+
+## 3. Environment Configuration & Diagnostics
+
+Verify your host anytime with the cross-platform Environment Doctor:
+
+```bash
+npm run doctor
+```
+
+It checks Node.js version, CPU/RAM tier recommendations, FFmpeg + `libass` filter availability, FFprobe, writable data/cache directories, production build status, and auth configuration.
+
+### Supported `.env` Variables
 
 ```env
 PORT=3000
+HOST=0.0.0.0
 TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz
 ADMIN_PASSCODE=choose-a-strong-passcode-here
 APP_URL=https://subnest.yourdomain.com
+MAX_UPLOAD_MB=512
+SUBNEST_DATA_DIR=
+SUBNEST_CACHE_DIR=
+FFMPEG_PATH=
+FFPROBE_PATH=
 ```
 
 ### Security Best Practices
 
-- **Always set `ADMIN_PASSCODE`** on internet-facing deployments. When set in `.env`, the server enforces Bearer session tokens on every `/api/*` and `/ws` connection with per-IP login rate limiting.
-- **Keep `TELEGRAM_BOT_TOKEN` server-side only**. Never embed bot tokens in frontend code or Git repositories.
-- **Restrict Telegram Access (Optional)**: Add your personal or group numeric chat IDs under **Bot Setup → Allowed Telegram Chat IDs** to make your bot private.
-- **Enable Auto-Delete Source Media**: Keep *Auto-delete raw source media after processing* enabled in **Bot Setup** unless you specifically need post-completion MP4 re-burning or model re-runs.
+- **Always set `ADMIN_PASSCODE`** on public hosts, VPS servers, or Cloudflare tunnels. SubNest enforces Bearer session tokens on `/api/*` and `/ws` with per-IP login rate limiting while keeping `GET /api/health` lightweight for monitors.
+- **Keep `TELEGRAM_BOT_TOKEN` server-side only**—never commit `.env` to Git.
+- **Restrict Telegram Access *(Optional)***: Add numeric chat IDs under **Bot Setup → Allowed Telegram Chat IDs**.
+- **Auto-Delete Source Media**: Keep *Auto-delete raw source media after processing* enabled unless you need post-completion MP4 re-burning or one-tap failed-job retries.
 
 ---
 
-## 4. Running with `systemd` (Ubuntu / Debian)
-
-Build the production frontend bundle first:
+## 4. Production Linux Service (`systemd`)
 
 ```bash
 npm ci
@@ -94,7 +173,7 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 ```
 
-Enable and start the service:
+Enable and monitor:
 
 ```bash
 sudo systemctl daemon-reload
@@ -102,63 +181,13 @@ sudo systemctl enable --now subnest
 sudo journalctl -u subnest -f
 ```
 
-> **Note**: Persist `/opt/subnest/.sublocal-data` across deployments so your cached Whisper ONNX weights, custom model registry, and job history survive restarts.
+> Persist both `SUBNEST_DATA_DIR` (default `.sublocal-data/`) and `SUBNEST_CACHE_DIR` (default `.whisper-cache/`) across upgrades so job history and ONNX weights remain intact.
 
 ---
 
-## 5. Docker & Docker Compose
+## 5. Reverse Proxy with WebSocket Support (`/ws`)
 
-### Sample `Dockerfile`
-
-```dockerfile
-FROM node:22-bookworm-slim
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    fontconfig \
-    fonts-dejavu-core \
-    fonts-liberation \
-    fonts-noto-core \
-    ca-certificates \
-  && fc-cache -fv \
-  && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-
-COPY . .
-RUN npm run build
-
-EXPOSE 3000
-ENV NODE_ENV=production
-CMD ["npx", "tsx", "server.ts"]
-```
-
-### Sample `docker-compose.yml`
-
-```yaml
-services:
-  subnest:
-    build: .
-    container_name: subnest
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:3000:3000"
-    env_file:
-      - .env
-    volumes:
-      - subnest_data:/app/.sublocal-data
-
-volumes:
-  subnest_data:
-```
-
----
-
-## 6. Reverse Proxy with WebSocket Support (`/ws`)
-
-SubNest pushes real-time worker progress, CPU/RAM metrics, and log streams over `/ws`. Make sure your reverse proxy upgrades WebSocket connections and allows large media uploads (up to `100 MB`).
+SubNest streams live worker progress, CPU/RAM metrics, and log lines over `/ws` and supports large local uploads up to `MAX_UPLOAD_MB` (default `512 MB`).
 
 ### Nginx
 
@@ -167,7 +196,7 @@ server {
     listen 443 ssl http2;
     server_name subnest.yourdomain.com;
 
-    client_max_body_size 110M;
+    client_max_body_size 520M;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -176,7 +205,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 600s;
+        proxy_read_timeout 1800s;
     }
 
     location /ws {
@@ -192,12 +221,10 @@ server {
 
 ### Caddy
 
-Caddy handles TLS and WebSocket upgrades automatically:
-
 ```caddyfile
 subnest.yourdomain.com {
     request_body {
-        max_size 110MB
+        max_size 520MB
     }
     reverse_proxy 127.0.0.1:3000
 }
@@ -205,8 +232,9 @@ subnest.yourdomain.com {
 
 ---
 
-## 7. Operational Checks
+## 6. Operational Health Checks
 
-- **Verify health & auth state**: `curl -s http://127.0.0.1:3000/api/auth/status`
-- **Verify Telegram polling**: Open **Bot Setup** in the console and confirm *Server Secret: Detected* and *Polling State: Active*.
-- **Monitor host load**: The console header automatically surfaces a high-load warning above `85%` CPU or RAM, and **Memory Guard** throttles new worker dispatches automatically.
+- **Public health probe**: `curl -s http://127.0.0.1:3000/api/health`
+- **Auth & passcode status**: `curl -s http://127.0.0.1:3000/api/auth/status`
+- **Verify Telegram polling**: Open **Bot Setup** in the Console and confirm *Server Secret: Detected* and *Polling State: Active*.
+- **Memory Guard & LRU Cache**: SubNest automatically pauses new worker dispatches above your **Memory Guard (%)** threshold and evicts idle ONNX model sessions to keep RAM steady during multi-hour workloads.

@@ -36,14 +36,51 @@ export function formatAssTimestamp(seconds: number): string {
 }
 
 const KNOWN_HALLUCINATION_PATTERNS: ReadonlyArray<RegExp> = [
-  /^\[?(blank[_\s-]?audio|silence|music|applause|laughter|inaudible|no speech)\]?$/i,
+  /^\[?(blank[_\s-]?audio|silence|music|applause|laughter|inaudible|no speech|crosstalk)\]?$/i,
   /^\(?thank you( very much)? for watching\.?!?\)?$/i,
   /^thanks for watching\.?!?$/i,
   /^please subscribe( to (my|our|the) channel)?\.?!?$/i,
   /^subtitles by\b.*$/i,
   /^transcribed by\b.*$/i,
-  /^[.\s,!?…\-–—♪♫]+$/,
+  /^caption(s|ed|ing) by\b.*$/i,
+  /amara\.org/i,
+  /^[.\s,!?…\-–—♪♫★☆]+$/,
 ];
+
+function normalizeForComparison(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Removes duplicated leading words when two consecutive Whisper windows overlap
+ * across continuous speech (e.g. prev ends with "and then we went", cur starts with "then we went home").
+ */
+function stripBoundaryWordOverlap(prevText: string, curText: string): string {
+  const prevWords = prevText.split(/\s+/).filter(Boolean);
+  const curWords = curText.split(/\s+/).filter(Boolean);
+  if (prevWords.length === 0 || curWords.length === 0) return curText;
+
+  const maxCheck = Math.min(8, prevWords.length, curWords.length);
+  for (let len = maxCheck; len >= 2; len--) {
+    let matched = true;
+    for (let i = 0; i < len; i++) {
+      const a = normalizeForComparison(prevWords[prevWords.length - len + i]);
+      const b = normalizeForComparison(curWords[i]);
+      if (!a || a !== b) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return curWords.slice(len).join(' ').trim();
+    }
+  }
+  return curText;
+}
 
 function isLikelyHallucination(text: string): boolean {
   const trimmed = text.trim();
@@ -53,11 +90,7 @@ function isLikelyHallucination(text: string): boolean {
   }
 
   // Detect single-character / short-token stuttering loops (e.g. "you you you you you")
-  const tokens = trimmed
-    .toLowerCase()
-    .replace(/[.,!?;:]/g, '')
-    .split(/\s+/)
-    .filter(Boolean);
+  const tokens = normalizeForComparison(trimmed).split(/\s+/).filter(Boolean);
   if (tokens.length >= 4) {
     const unique = new Set(tokens);
     if (unique.size === 1) return true;
@@ -68,9 +101,9 @@ function isLikelyHallucination(text: string): boolean {
 }
 
 function collapseDegenerateRepetitions(text: string): string {
-  // Collapse 3+ consecutive repeats of the same 1-3 word phrase
+  // Collapse 3+ consecutive repeats of the same 1-3 word phrase (Unicode-aware)
   return text
-    .replace(/\b(\w+(?:\s+\w+){0,2})(?:\s+\1){2,}\b/gi, '$1')
+    .replace(/(\b[\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){0,2})(?:\s+\1){2,}\b/giu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -132,8 +165,9 @@ export interface CueOptimizationOptions {
 
 /**
  * Cleans raw Whisper chunks: filters silence hallucinations and repeated token loops,
- * deduplicates overlapping window-edge cues, splits overly long cues across natural
- * clause boundaries, enforces comfortable reading speed (CPS), and closes sub-120ms gaps.
+ * deduplicates and stitches overlapping window-edge cues (Unicode-safe), splits overly long
+ * cues across natural clause boundaries, enforces comfortable reading speed (CPS), and closes
+ * sub-120ms flicker gaps.
  */
 export function normalizeSegments(
   rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }>,
@@ -151,7 +185,7 @@ export function normalizeSegments(
   let cursor = 0;
 
   for (const chunk of rawChunks) {
-    const collapsed = collapseDegenerateRepetitions(
+    let collapsed = collapseDegenerateRepetitions(
       (chunk.text ?? '').replace(/\s+/g, ' ').trim(),
     );
     if (!collapsed || isLikelyHallucination(collapsed)) continue;
@@ -173,15 +207,32 @@ export function normalizeSegments(
       end = start + Math.max(1.5, Math.min(maxCueDuration, collapsed.split(' ').length * 0.42));
     }
 
-    // Suppress exact or near-identical consecutive duplicate cues (e.g. from window overlap)
+    // Suppress exact or overlapping boundary duplicate cues (e.g. from 0.45s continuity overlap)
     const prev = cleanedRaw[cleanedRaw.length - 1];
-    if (prev) {
-      const prevNorm = prev.text.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-      const curNorm = collapsed.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-      if (prevNorm && prevNorm === curNorm && start - prev.end < 1.5) {
-        prev.end = Math.max(prev.end, end);
-        cursor = prev.end;
-        continue;
+    if (prev && start - prev.end < 1.5) {
+      const prevNorm = normalizeForComparison(prev.text);
+      const curNorm = normalizeForComparison(collapsed);
+      if (prevNorm && curNorm) {
+        if (prevNorm === curNorm || (start < prev.end + 0.5 && prevNorm.endsWith(curNorm))) {
+          prev.end = Math.max(prev.end, end);
+          cursor = prev.end;
+          continue;
+        }
+        if (start < prev.end + 0.5 && curNorm.startsWith(prevNorm) && curNorm.length > prevNorm.length) {
+          prev.text = collapsed;
+          prev.end = Math.max(prev.end, end);
+          cursor = prev.end;
+          continue;
+        }
+        if (start < prev.end + 0.35) {
+          const trimmed = stripBoundaryWordOverlap(prev.text, collapsed);
+          if (!trimmed || isLikelyHallucination(trimmed)) {
+            prev.end = Math.max(prev.end, end);
+            cursor = prev.end;
+            continue;
+          }
+          collapsed = trimmed;
+        }
       }
     }
 

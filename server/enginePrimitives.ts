@@ -1,13 +1,14 @@
 import os from 'node:os';
 
 /**
- * Bounded async semaphore with AbortSignal support for pipelining
- * FFmpeg, Whisper ONNX, and Telegram delivery stages safely.
+ * Bounded async semaphore with AbortSignal support and optional priority queuing
+ * for pipelining FFmpeg, Whisper ONNX, and Telegram delivery stages safely.
  */
 export class AsyncSemaphore {
   private active = 0;
   private maxConcurrent: number;
   private waiters: Array<{
+    priority: number;
     resolve: () => void;
     reject: (err: Error) => void;
     signal?: AbortSignal;
@@ -22,6 +23,10 @@ export class AsyncSemaphore {
     return this.active;
   }
 
+  public get waitingCount(): number {
+    return this.waiters.length;
+  }
+
   public get limit(): number {
     return this.maxConcurrent;
   }
@@ -31,7 +36,7 @@ export class AsyncSemaphore {
     this.drain();
   }
 
-  public acquire(signal?: AbortSignal): Promise<void> {
+  public acquire(signal?: AbortSignal, priority = 0): Promise<void> {
     if (signal?.aborted) {
       return Promise.reject(new Error('Job canceled'));
     }
@@ -43,11 +48,12 @@ export class AsyncSemaphore {
 
     return new Promise((resolve, reject) => {
       const entry: {
+        priority: number;
         resolve: () => void;
         reject: (err: Error) => void;
         signal?: AbortSignal;
         onAbort?: () => void;
-      } = { resolve, reject, signal };
+      } = { priority, resolve, reject, signal };
 
       if (signal) {
         entry.onAbort = () => {
@@ -60,7 +66,17 @@ export class AsyncSemaphore {
         signal.addEventListener('abort', entry.onAbort, { once: true });
       }
 
-      this.waiters.push(entry);
+      // Insert in descending priority order while preserving FIFO within equal priority
+      let insertIdx = this.waiters.length;
+      if (priority !== 0) {
+        for (let i = 0; i < this.waiters.length; i++) {
+          if (this.waiters[i].priority < priority) {
+            insertIdx = i;
+            break;
+          }
+        }
+      }
+      this.waiters.splice(insertIdx, 0, entry);
     });
   }
 
@@ -69,8 +85,8 @@ export class AsyncSemaphore {
     this.drain();
   }
 
-  public async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    await this.acquire(signal);
+  public async run<T>(fn: () => Promise<T>, signal?: AbortSignal, priority = 0): Promise<T> {
+    await this.acquire(signal, priority);
     try {
       return await fn();
     } finally {
@@ -173,7 +189,7 @@ export class QueueCapacityError extends Error {
 
 /**
  * Classifies whether a task failure is likely transient (worth exponential-backoff retry)
- * vs permanent (invalid media, duration limit, canceled, missing source).
+ * vs permanent (invalid/corrupt media, duration limit, canceled, missing source).
  */
 export function isTransientError(message: string): boolean {
   const lower = message.toLowerCase();
@@ -186,6 +202,9 @@ export function isTransientError(message: string): boolean {
     'unsupported file type',
     'invalid file',
     'invalid data found when processing input',
+    'moov atom not found',
+    'is not registered',
+    'invalid path outside workspace',
   ];
   return !nonTransientMarkers.some((marker) => lower.includes(marker));
 }
@@ -198,4 +217,16 @@ export function computeRetryBackoffMs(failedAttemptNumber: number): number {
   const capped = Math.min(60_000, baseMs);
   const jitter = 0.85 + Math.random() * 0.3;
   return Math.round(capped * jitter);
+}
+
+/**
+ * Computes a sensible FFmpeg thread cap so parallel FFmpeg jobs never starve
+ * Whisper ONNX inference or the Node.js event loop on heavy workloads.
+ */
+export function computeFfmpegThreadBudget(activeWorkers: number): number {
+  const cpus = Math.max(1, os.cpus().length);
+  if (cpus <= 2) return 1;
+  const reserved = activeWorkers > 1 ? 1 : 0;
+  const budget = Math.floor((cpus - reserved) / Math.max(1, Math.min(activeWorkers, 2)));
+  return Math.max(1, Math.min(6, budget));
 }

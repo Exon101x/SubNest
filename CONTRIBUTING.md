@@ -1,8 +1,8 @@
 # Contributing to SubNest
 
-Thank you for your interest in contributing to **SubNest**! Whether you are fixing a bug, optimizing local Whisper ONNX inference, improving subtitle formatting, or expanding documentation, pull requests are welcome.
+Thank you for contributing to **SubNest**! Bug fixes, Whisper ONNX optimizations, cross-platform improvements, notebook refinements, and documentation updates are all welcome.
 
-Maintainer: **Exon101x** — [GitHub](https://github.com/Exon101x) · [Telegram](https://t.me/Exon101x)
+Maintainer: **Exon101x** — [**GitHub**](https://github.com/Exon101x) · [**Telegram**](https://t.me/Exon101x)
 
 ---
 
@@ -13,63 +13,66 @@ git clone https://github.com/Exon101x/subnest.git
 cd subnest
 npm install
 cp .env.example .env
+npm run doctor
 npm run dev
 ```
 
-The development server starts on `http://localhost:3000` with Vite middleware mounted inside Express (`server.ts`) and WebSocket broadcasting on `/ws`.
+The development server starts on `http://localhost:3000` with Vite middleware mounted inside Express (`server.ts`), WebSocket broadcasting on `/ws`, and health checks at `/api/health`.
 
 ### Useful Scripts
 
 | Command | Purpose |
 | :--- | :--- |
-| `npm run dev` | Start Express + Vite dev server via `tsx server.ts` on port `3000`. |
-| `npm run lint` | Run TypeScript strict type checking (`tsc --noEmit`). |
-| `npm run build` | Compile the production React client bundle into `dist/`. |
-| `npm start` | Run the production server (`node server.ts`). |
+| `npm run dev` | Start Express + Vite dev server (`tsx server.ts`) on port `3000`. |
+| `npm run doctor` | Cross-OS environment readiness check (Node, FFmpeg, `libass`, fonts, dirs, RAM). |
+| `npm run lint` | Run strict TypeScript checking (`tsc --noEmit`). |
+| `npm run build` | Build the production React 19 Admin Console into `dist/`. |
+| `npm start` | Start the production server (`node server.ts`; use `npm run start:tsx` on Node 20.19). |
 
 ---
 
 ## 2. Repository Structure
 
 ```text
-├── server.ts                       # Express HTTP API, Multer uploads, WebSocket /ws, auth middleware
+├── server.ts                          # Express API, /api/health, Multer uploads, WebSocket /ws, auth
 ├── server/
-│   ├── jobManager.ts               # Multi-task worker pool, fair scheduler, Memory Guard, custom models
-│   ├── whisperEngine.ts            # Local @huggingface/transformers ONNX loader & adaptive windowing
-│   ├── ffmpeg.ts                   # Media probing, 16kHz PCM extraction & ASS MP4 burn-in
-│   ├── subtitleFormatter.ts        # Cue cleanup, CPS balancing, SRT / WebVTT / ASS / TXT / JSON emitters
-│   ├── telegramBot.ts              # Direct HTTPS Telegram long-polling & callback router
-│   ├── telegramUi.ts               # Telegram HTML cards & inline keyboards (/start, /format, /style, /model)
-│   ├── storage.ts                  # JSON persistence in .sublocal-data/
-│   └── auth.ts                     # Scrypt passcode hashing, Bearer sessions & login rate limiter
+│   ├── jobManager.ts                  # Multi-task worker pool, fair scheduler, Memory Guard, retry & restyle
+│   ├── whisperEngine.ts               # Local @huggingface/transformers ONNX loader, VAD, bisection & checkpoints
+│   ├── mediaProcessor.ts              # Cross-OS FFmpeg probing, streaming PCM conditioning & ASS burn-in
+│   ├── subtitleFormatters.ts          # Cue cleanup, smart wrapping, SRT / WebVTT / ASS / TXT / JSON emitters
+│   ├── enginePrimitives.ts            # Fair queue primitives & capacity error types
+│   ├── telegramBot.ts                 # Direct HTTPS Telegram long-polling & callback router
+│   ├── telegramUi.ts                  # Telegram HTML cards & compact <=64B inline keyboards
+│   └── storage.ts                     # Coalesced atomic persistence & externalized per-job segments
 ├── src/
-│   ├── shared/
-│   │   ├── types.ts                # Shared frontend/backend TypeScript contracts
-│   │   ├── whisperModels.ts        # Built-in & high-scale model catalog + repo slug validation
-│   │   └── subtitleStyles.ts       # Subtitle presets, validation & style helpers
-│   ├── components/                 # Admin Console views, drawers, live preview canvases & footer
-│   ├── hooks/useConsoleStore.ts    # REST + WebSocket real-time state store
-│   └── lib/                        # API client, formatters & ETR speed estimator
-└── docs/                           # Documentation suite (Whisper models, Styling, Deployment)
+│   ├── shared/                        # Shared frontend/backend TypeScript contracts, models & style presets
+│   ├── components/                    # Admin Console views, drawers, live Telegram & 16:9 style previews
+│   ├── hooks/                         # REST + WebSocket real-time state & theme hooks
+│   └── lib/                           # API client, formatters & ETR speed estimator
+├── notebooks/                         # Dedicated Google Colab & Kaggle cloud test notebooks (.ipynb)
+├── scripts/                           # Cross-OS setup/start scripts (Linux/macOS/Windows) & doctor CLI
+├── docs/                              # Cloud Notebooks, Self-Hosting, Whisper Models & Styling guides
+├── Dockerfile & docker-compose.yml    # Multi-stage production container + optional Cloudflare Tunnel profile
+└── .github/                           # Cross-OS GitHub Actions CI workflow & issue/PR templates
 ```
 
 ---
 
-## 3. Coding & Design Guidelines
+## 3. Engineering Guidelines
 
-1. **100% Local Processing**: Do not introduce mandatory external cloud AI APIs or paid third-party transcription services. Core transcription and rendering must remain fully on-device.
-2. **Type Safety**: Keep shared contracts in `src/shared/` and ensure `npm run lint` passes with zero errors.
-3. **Security First**:
-   - Protect all state-mutating and inspection endpoints behind `requireAdminAuth`.
-   - Validate and sanitize user inputs (especially Hugging Face repo slugs, file paths, and subtitle colors/styles).
-   - Never commit `.env`, `.sublocal-data/`, or real bot tokens.
-4. **Console UI Aesthetic**: Preserve the crisp light technical console design (`#F8FAFC` / `#FFFFFF` / `#E2E8F0` / `#0F172A` / `#2563EB`), tabular numerals (`tabular-nums`), and single-line action controls.
+1. **100% Local Processing**: Do not add mandatory external cloud AI APIs or paid transcription services. Inference and FFmpeg rendering must stay on-device.
+2. **Cross-Platform Portability**: Avoid OS-specific shell assumptions. Use `path.join`/`path.resolve`, respect `SUBNEST_DATA_DIR`, `SUBNEST_CACHE_DIR`, `FFMPEG_PATH`, and `FFPROBE_PATH`, and keep Windows/macOS/Linux compatibility intact.
+3. **Telegram 64-Byte Callback Limit**: Any new inline keyboard button in `server/telegramUi.ts` must keep `callback_data` strictly `<= 64` UTF-8 bytes (verified automatically by GitHub CI).
+4. **Security First**:
+   - Protect state-mutating and inspection endpoints behind `requireAdminAuth` (only `/api/health` and `/api/auth/*` remain public).
+   - Never hardcode or commit `.env`, `.sublocal-data/`, `.whisper-cache/`, or bot tokens.
+5. **Console Design Parity**: Preserve crisp Light and Dark mode styling, tabular numerals (`tabular-nums`), and single-line controls.
 
 ---
 
 ## 4. Pull Request Checklist
 
-- [ ] Code builds cleanly (`npm run build`) and passes type checking (`npm run lint`).
-- [ ] Tested affected flows (local media upload, subtitle rendering, custom model registration, or Telegram bot cards).
-- [ ] Updated relevant documentation in `README.md` or `docs/` if behavior or configuration changed.
-- [ ] Kept commits focused with clear, descriptive messages.
+- [ ] `npm run lint` passes with zero errors.
+- [ ] `npm run build` compiles cleanly.
+- [ ] Tested affected flows (console UI, local upload, subtitle styling, Telegram bot cards, Docker, or notebooks).
+- [ ] Updated relevant docs in `README.md` or `docs/` if configuration or commands changed.

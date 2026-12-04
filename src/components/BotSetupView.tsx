@@ -17,9 +17,11 @@ import {
   type BotSettings,
   type BotStatus,
   type SubtitleFormat,
+  type SubtitleStyle,
   type SystemDiagnostics,
   type WhisperModelId,
 } from '../shared/types.ts';
+import { DEFAULT_SUBTITLE_STYLE } from '../shared/subtitleStyles.ts';
 import {
   getAllModelDefinitions,
   RECOMMENDED_CUSTOM_MODEL_TEMPLATES,
@@ -41,13 +43,13 @@ interface BotSetupViewProps {
 const ALL_FORMATS: SubtitleFormat[] = ['srt', 'vtt', 'ass', 'txt', 'json', 'burned_mp4'];
 
 const BOT_COMMANDS = [
-  { cmd: '/start', desc: 'Home card with one-tap presets and active chat settings' },
-  { cmd: '/format', desc: 'Toggle SRT, VTT, ASS, TXT, JSON, or Burned-in MP4 inline' },
-  { cmd: '/style', desc: 'Customize subtitle font, color, box backdrop & placement' },
-  { cmd: '/model', desc: 'Switch Whisper Tiny → Large v3 Turbo, custom models & language' },
-  { cmd: '/status', desc: 'Live job status with one-tap refresh and cancel' },
+  { cmd: '/start', desc: 'Home card with 4 one-tap presets (incl. High-Scale ★) & live config' },
+  { cmd: '/format', desc: 'Toggle SRT, VTT, ASS, TXT, JSON, Burned MP4 & quick format bundles' },
+  { cmd: '/style', desc: '4-tab style studio: presets, typography, 9-point placement & colors' },
+  { cmd: '/model', desc: 'Tabbed picker for Standard, High-Scale, custom models & all 15 languages' },
+  { cmd: '/status', desc: 'Live jobs, queue depth, one-tap cancel, and one-tap failed job retry' },
   { cmd: '/cancel', desc: 'Stop your latest active or queued transcription job' },
-  { cmd: '/help', desc: 'Supported audio/video types and 20 MB Bot API limit' },
+  { cmd: '/help', desc: 'Supported media formats, 20 MB Bot API limit & quick navigation' },
 ];
 
 function parseChatIds(text: string): string[] {
@@ -68,6 +70,9 @@ export function BotSetupView({
   const [defaultModel, setDefaultModel] = useState<WhisperModelId>('whisper-tiny');
   const [defaultLanguage, setDefaultLanguage] = useState<string>('auto');
   const [defaultFormats, setDefaultFormats] = useState<SubtitleFormat[]>(['srt', 'vtt', 'txt']);
+  const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyle>({
+    ...DEFAULT_SUBTITLE_STYLE,
+  });
   const [allowedChatsText, setAllowedChatsText] = useState('');
   const [maxDurationMinutes, setMaxDurationMinutes] = useState(30);
   const [autoDeleteSourceMedia, setAutoDeleteSourceMedia] = useState(true);
@@ -110,6 +115,7 @@ export function BotSetupView({
     setDefaultModel(s.defaultModel);
     setDefaultLanguage(s.defaultLanguage);
     setDefaultFormats(s.defaultFormats);
+    setDefaultSubtitleStyle(s.defaultSubtitleStyle ?? { ...DEFAULT_SUBTITLE_STYLE });
     setAllowedChatsText(s.allowedChatIds.join(', '));
     setMaxDurationMinutes(s.maxDurationMinutes);
     setAutoDeleteSourceMedia(s.autoDeleteSourceMedia);
@@ -131,11 +137,14 @@ export function BotSetupView({
     const draftFormats = [...defaultFormats].sort().join(',');
     const savedChats = settings.allowedChatIds.join(',');
     const draftChats = parseChatIds(allowedChatsText).join(',');
+    const savedStyleJson = JSON.stringify(settings.defaultSubtitleStyle ?? DEFAULT_SUBTITLE_STYLE);
+    const draftStyleJson = JSON.stringify(defaultSubtitleStyle);
 
     return (
       defaultModel !== settings.defaultModel ||
       defaultLanguage !== settings.defaultLanguage ||
       draftFormats !== savedFormats ||
+      draftStyleJson !== savedStyleJson ||
       draftChats !== savedChats ||
       maxDurationMinutes !== settings.maxDurationMinutes ||
       autoDeleteSourceMedia !== settings.autoDeleteSourceMedia ||
@@ -150,6 +159,7 @@ export function BotSetupView({
     defaultModel,
     defaultLanguage,
     defaultFormats,
+    defaultSubtitleStyle,
     allowedChatsText,
     maxDurationMinutes,
     autoDeleteSourceMedia,
@@ -168,6 +178,18 @@ export function BotSetupView({
       }
       return [...prev, fmt];
     });
+  };
+
+  const handleSetFormats = (nextFormats: SubtitleFormat[], label: string) => {
+    setDefaultFormats(nextFormats);
+    onToast('info', `Loaded "${label}" formats into draft. Click Save Settings to persist.`);
+  };
+
+  const handleUpdatePreviewStyle = (style: SubtitleStyle, feedback?: string) => {
+    setDefaultSubtitleStyle(style);
+    if (feedback) {
+      onToast('info', `${feedback} Click Save Settings to persist.`);
+    }
   };
 
   const handleApplyPreviewPreset = (preset: {
@@ -216,6 +238,7 @@ export function BotSetupView({
         defaultModel,
         defaultLanguage,
         defaultFormats,
+        defaultSubtitleStyle,
         allowedChatIds,
         maxDurationMinutes,
         autoDeleteSourceMedia,
@@ -457,9 +480,14 @@ export function BotSetupView({
           customModels={settings?.customModels}
           language={defaultLanguage}
           formats={defaultFormats}
-          subtitleStyle={settings?.defaultSubtitleStyle}
+          subtitleStyle={defaultSubtitleStyle}
           autoDeleteSourceMedia={autoDeleteSourceMedia}
+          maxDurationMinutes={maxDurationMinutes}
           onToggleFormat={toggleFormat}
+          onSetFormats={handleSetFormats}
+          onSelectModel={setDefaultModel}
+          onSelectLanguage={setDefaultLanguage}
+          onUpdateStyle={handleUpdatePreviewStyle}
           onApplyPreset={handleApplyPreviewPreset}
         />
       </div>
@@ -577,7 +605,7 @@ export function BotSetupView({
                 id="cfg-duration"
                 type="number"
                 min={1}
-                max={180}
+                max={240}
                 value={maxDurationMinutes}
                 onChange={(e) => setMaxDurationMinutes(Number(e.target.value) || 30)}
                 className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"

@@ -267,7 +267,7 @@ export function UploadMediaDrawer({
                 Drop a video or audio file here, or click to browse
               </p>
               <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                MP4, MOV, MKV, WebM, MP3, WAV, OGG, M4A · up to 100 MB
+                MP4, MOV, MKV, WebM, TS, MP3, WAV, FLAC, OGG, M4A · up to 512 MB
               </p>
             </div>
           ) : (
