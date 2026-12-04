@@ -3,9 +3,15 @@ name: SubNest CI
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: "Also run build & validation on macOS runner"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -22,16 +28,45 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: Validate notebooks, Telegram UI & docs
+        run: npm run validate
+
+  verify-macos:
+    name: Build & Validate (macos-latest)
+    if: (github.event_name == 'workflow_dispatch' && inputs.include_macos) || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
