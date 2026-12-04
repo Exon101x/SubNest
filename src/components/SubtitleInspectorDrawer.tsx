@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Check, Download, Palette, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import {
   FORMAT_META,
@@ -61,6 +61,13 @@ export function SubtitleInspectorDrawer({
   const [reburnMp4, setReburnMp4] = useState(false);
   const [restyling, setRestyling] = useState(false);
 
+  const onCloseRef = useRef(onClose);
+  const onActionErrorRef = useRef(onActionError);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    onActionErrorRef.current = onActionError;
+  }, [onClose, onActionError]);
+
   useEffect(() => {
     if (!jobId) {
       setDetail(null);
@@ -96,8 +103,10 @@ export function SubtitleInspectorDrawer({
       })
       .catch((err) => {
         if (!cancelled) {
-          onActionError(err instanceof Error ? err.message : 'Could not load job details');
-          onClose();
+          onActionErrorRef.current(
+            err instanceof Error ? err.message : 'Could not load job details',
+          );
+          onCloseRef.current();
         }
       })
       .finally(() => {
@@ -107,7 +116,7 @@ export function SubtitleInspectorDrawer({
     return () => {
       cancelled = true;
     };
-  }, [jobId, authToken, onActionError, onClose]);
+  }, [jobId, authToken]);
 
   const segments = useMemo(() => detail?.job.segments ?? [], [detail]);
 

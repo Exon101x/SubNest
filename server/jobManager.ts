@@ -271,6 +271,7 @@ export class JobManager {
         this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
       }
     }, 2000);
+    this.telemetryTimer.unref();
 
     this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
     this.dispatchAvailableSlots();
@@ -832,9 +833,13 @@ export class JobManager {
 
     const id = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 
-    const requestedFormats: SubtitleFormat[] =
+    const filteredFormats =
       params.requestedFormats && params.requestedFormats.length > 0
         ? Array.from(new Set(params.requestedFormats.filter((f) => VALID_FORMATS.includes(f))))
+        : [];
+    const requestedFormats: SubtitleFormat[] =
+      filteredFormats.length > 0
+        ? filteredFormats
         : [...this.state.settings.defaultFormats];
 
     if (requestedFormats.includes('burned_mp4') && !requestedFormats.includes('srt')) {
@@ -1015,9 +1020,15 @@ export class JobManager {
       job.language = overrides.language;
     }
     if (overrides?.requestedFormats && overrides.requestedFormats.length > 0) {
-      job.requestedFormats = Array.from(
+      const filteredRetryFormats = Array.from(
         new Set(overrides.requestedFormats.filter((f) => VALID_FORMATS.includes(f))),
       );
+      if (filteredRetryFormats.length > 0) {
+        if (filteredRetryFormats.includes('burned_mp4') && !filteredRetryFormats.includes('srt')) {
+          filteredRetryFormats.unshift('srt');
+        }
+        job.requestedFormats = filteredRetryFormats;
+      }
     }
     if (typeof overrides?.telegramMessageId === 'number') {
       job.telegramMessageId = overrides.telegramMessageId;
@@ -1422,6 +1433,10 @@ export class JobManager {
         job.mediaType = probeRes.mediaType;
         job.videoWidth = probeRes.width;
         job.videoHeight = probeRes.height;
+
+        if (!probeRes.hasAudio) {
+          throw new Error('No audio track detected in media file');
+        }
 
         if (job.durationSec && job.durationSec > this.state.settings.maxDurationMinutes * 60) {
           throw new Error(

@@ -478,7 +478,7 @@ export default function App() {
                   authToken={store.authToken}
                   onTokenUpdated={(t) => {
                     store.setAuthToken(t);
-                    void store.recheckAuth();
+                    void store.recheckAuth(t);
                   }}
                   onToast={store.pushToast}
                 />

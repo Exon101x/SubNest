@@ -299,7 +299,10 @@ function runFfmpegPcmExtraction(
     child.on('close', (code) => {
       if (settled) return;
       cleanup();
-      if (opts.signal?.aborted) return;
+      if (opts.signal?.aborted) {
+        fail(new Error('Job canceled'));
+        return;
+      }
 
       if (code !== 0) {
         settled = true;
@@ -598,7 +601,10 @@ export async function burnSubtitlesIntoVideo(
       child.on('close', (code) => {
         if (settled) return;
         cleanup();
-        if (signal?.aborted) return;
+        if (signal?.aborted) {
+          fail(new Error('Job canceled'));
+          return;
+        }
         if (code !== 0) {
           settled = true;
           reject(new Error(stderrText.trim() || `FFmpeg burn-in exited with code ${code}`));

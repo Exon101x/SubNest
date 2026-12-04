@@ -59,8 +59,12 @@ export function UploadMediaDrawer({
   const recordTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
-    if (open && settings) {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (justOpened && settings) {
       setModel(settings.defaultModel);
       setLanguage(settings.defaultLanguage);
       setFormats(settings.defaultFormats.length > 0 ? settings.defaultFormats : ['srt', 'vtt', 'ass', 'txt']);
@@ -93,12 +97,20 @@ export function UploadMediaDrawer({
   };
 
   const startRecording = async () => {
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      onError('Microphone recording is not supported in this browser.');
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : 'audio/webm';
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidates.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
       recordChunksRef.current = [];
 
       recorder.ondataavailable = (e) => {
@@ -107,9 +119,15 @@ export function UploadMediaDrawer({
 
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recordChunksRef.current, { type: mimeType });
+        const actualMime = recorder.mimeType || chosenMime || 'audio/webm';
+        const ext = actualMime.includes('mp4')
+          ? 'm4a'
+          : actualMime.includes('ogg')
+            ? 'ogg'
+            : 'webm';
+        const blob = new Blob(recordChunksRef.current, { type: actualMime });
         const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-        const file = new File([blob], `mic_test_${stamp}.webm`, { type: mimeType });
+        const file = new File([blob], `mic_test_${stamp}.${ext}`, { type: actualMime });
         setSelectedFile(file);
         setRecording(false);
         if (recordTimerRef.current !== null) {
@@ -324,7 +342,12 @@ export function UploadMediaDrawer({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedFile(null)}
+                onClick={() => {
+                  setSelectedFile(null);
+                  if (fileInputRef.current) {
+                    fileInputRef.current.value = '';
+                  }
+                }}
                 className="text-xs font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
               >
                 Remove

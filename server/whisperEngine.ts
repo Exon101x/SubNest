@@ -477,7 +477,7 @@ async function scanPcmFileFrameRms(
   while (fileOffset < maxBytes && frameIdx < frameCount) {
     const toRead = Math.min(readBytes, maxBytes - fileOffset);
     const { bytesRead } = await handle.read(ioBuf, 0, toRead, fileOffset);
-    if (bytesRead <= 0) break;
+    if (bytesRead < 4) break;
 
     const samplesInBuf = Math.floor(bytesRead / 4);
     const floats = new Float32Array(ioBuf.buffer, ioBuf.byteOffset, samplesInBuf);
@@ -495,7 +495,7 @@ async function scanPcmFileFrameRms(
       sampleCursor = end;
     }
 
-    fileOffset += bytesRead;
+    fileOffset += samplesInBuf * 4;
   }
 
   return frameRms;
@@ -793,15 +793,18 @@ async function runWindowedTranscription(params: {
       const slice = await readSlice(win.startSample, win.endSample);
       const windowOffsetSec = win.startSample / sampleRate;
 
-      const windowChunks = await inferWindowResilient(
-        transcriber,
-        slice,
-        windowOffsetSec,
-        totalDuration,
-        sampleRate,
-        callOptions,
-        options.signal,
-      );
+      const windowChunks =
+        slice.length > 0
+          ? await inferWindowResilient(
+              transcriber,
+              slice,
+              windowOffsetSec,
+              totalDuration,
+              sampleRate,
+              callOptions,
+              options.signal,
+            )
+          : [];
 
       rawChunks.push(...windowChunks);
       await appendCheckpointWindow(options.checkpointPath, w, windowChunks);
@@ -827,8 +830,11 @@ async function runWindowedTranscription(params: {
     });
     return { segments, durationSec: totalDuration };
   } finally {
-    st.inUseCount = Math.max(0, st.inUseCount - 1);
-    st.lastUsedAt = Date.now();
+    const cur = runtimeState.get(options.modelId);
+    if (cur) {
+      cur.inUseCount = Math.max(0, cur.inUseCount - 1);
+      cur.lastUsedAt = Date.now();
+    }
   }
 }
 

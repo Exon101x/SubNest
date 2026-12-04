@@ -24,9 +24,9 @@ if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
 
 Write-Host "[1/3] Installing Node.js dependencies..." -ForegroundColor Cyan
 if (Test-Path "package-lock.json") {
-  npm ci
+  npm ci --legacy-peer-deps
 } else {
-  npm install
+  npm install --legacy-peer-deps
 }
 
 Write-Host "[2/3] Building SubNest Admin Console..." -ForegroundColor Cyan

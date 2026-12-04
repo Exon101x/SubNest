@@ -34,12 +34,27 @@ const loginFailures = new Map<string, number[]>();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 10;
 
-function getClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
+function isTrustedProxyIp(rawIp: string | undefined): boolean {
+  if (!rawIp) return false;
+  const ip = rawIp.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
+  const m172 = /^172\.(\d+)\./.exec(ip);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
   }
-  return req.socket.remoteAddress || 'unknown';
+  return false;
+}
+
+function getClientIp(req: Request): string {
+  const remote = req.socket.remoteAddress || 'unknown';
+  const forwarded = req.headers['x-forwarded-for'];
+  if (isTrustedProxyIp(remote) && typeof forwarded === 'string' && forwarded.trim()) {
+    const first = forwarded.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return remote;
 }
 
 function isLoginRateLimited(ip: string): boolean {
@@ -587,8 +602,23 @@ async function startServer(): Promise<void> {
   const aliveSockets = new WeakMap<WebSocket, boolean>();
 
   httpServer.on('upgrade', (request, socket, head) => {
-    const urlObj = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
-    if (urlObj.pathname !== '/ws') {
+    let pathname = '/';
+    try {
+      const hostHeader =
+        typeof request.headers.host === 'string' && request.headers.host.trim()
+          ? request.headers.host.trim()
+          : 'localhost';
+      const urlObj = new URL(request.url ?? '/', `http://${hostHeader}`);
+      pathname = urlObj.pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname !== '/ws') {
+      if (IS_PROD) {
+        socket.destroy();
+      }
       return;
     }
 
@@ -681,7 +711,11 @@ async function startServer(): Promise<void> {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API endpoint not found' });
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

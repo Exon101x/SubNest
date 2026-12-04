@@ -53,18 +53,25 @@ export function useConsoleStore() {
     setLoading(false);
   }, []);
 
+  const authCheckSeqRef = useRef(0);
+
   const checkAuth = useCallback(async (token: string | null) => {
+    const seq = ++authCheckSeqRef.current;
     try {
       const status = await api.getAuthStatus(token);
+      if (seq !== authCheckSeqRef.current) return;
       setAuthStatus(status);
       if (status.authenticated) {
         const snap = await api.getState(token);
+        if (seq !== authCheckSeqRef.current) return;
         applySnapshot(snap);
       } else {
         setLoading(false);
       }
     } catch {
-      setLoading(false);
+      if (seq === authCheckSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [applySnapshot]);
 
@@ -210,6 +217,7 @@ export function useConsoleStore() {
     unlockConsole,
     lockConsole,
     refreshState,
-    recheckAuth: () => checkAuth(authToken),
+    recheckAuth: (tokenOverride?: string | null) =>
+      checkAuth(tokenOverride !== undefined ? tokenOverride : authToken),
   };
 }

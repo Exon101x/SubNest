@@ -172,20 +172,40 @@ export class TelegramBotService {
     this.hooks.onStatusChanged(this.getStatus());
   }
 
-  private async apiCall<T>(method: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  private async parseTelegramJson<T>(
+    res: Response,
+    context: string,
+  ): Promise<{ ok: boolean; result?: T; description?: string }> {
+    const raw = await res.text();
+    try {
+      return JSON.parse(raw) as { ok: boolean; result?: T; description?: string };
+    } catch {
+      throw new Error(`Telegram ${context} returned non-JSON response (HTTP ${res.status})`);
+    }
+  }
+
+  private async apiCall<T>(
+    method: string,
+    body?: Record<string, unknown>,
+    signal?: AbortSignal,
+    timeoutMs = 30_000,
+  ): Promise<T> {
     const token = this.getToken();
     if (!token) {
       throw new Error('TELEGRAM_BOT_TOKEN is not configured');
     }
 
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+
     const res = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
-      signal,
+      signal: combinedSignal,
     });
 
-    const data = (await res.json()) as { ok: boolean; result?: T; description?: string };
+    const data = await this.parseTelegramJson<T>(res, method);
     if (!res.ok || !data.ok) {
       throw new Error(data.description || `Telegram API error (${res.status})`);
     }
@@ -261,8 +281,9 @@ export class TelegramBotService {
         const res = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
           method: 'POST',
           body: form,
+          signal: AbortSignal.timeout(120_000),
         });
-        const data = (await res.json()) as { ok: boolean; description?: string };
+        const data = await this.parseTelegramJson<unknown>(res, method);
         if (!res.ok || !data.ok) {
           throw new Error(data.description || `Telegram ${method} failed (${res.status})`);
         }
@@ -360,6 +381,7 @@ export class TelegramBotService {
             allowed_updates: ['message', 'callback_query'],
           },
           controller.signal,
+          60_000,
         );
 
         if (!this.running || generation !== this.pollGeneration) break;
@@ -370,10 +392,16 @@ export class TelegramBotService {
         for (const update of updates) {
           if (!this.running || generation !== this.pollGeneration) break;
           this.offset = Math.max(this.offset, update.update_id + 1);
-          if (update.message) {
-            await this.handleMessage(update.message);
-          } else if (update.callback_query) {
-            await this.handleCallback(update.callback_query);
+          const task = update.message
+            ? this.handleMessage(update.message)
+            : update.callback_query
+              ? this.handleCallback(update.callback_query)
+              : null;
+          if (task) {
+            void task.catch((err) => {
+              const msg = this.redactToken(err instanceof Error ? err.message : 'Update handler error');
+              this.hooks.onLog('warn', `Telegram update error: ${msg}`);
+            });
           }
         }
       } catch (err) {
@@ -881,7 +909,7 @@ export class TelegramBotService {
       }
 
       await answerCallback(`Re-queued ${res.job.fileName}`);
-      if (trackingMsgId) {
+      if (trackingMsgId && res.job.status === 'queued') {
         const queuedCard = buildJobQueuedCard(
           res.job,
           this.hooks.getQueueDepth(),
@@ -1097,7 +1125,9 @@ export class TelegramBotService {
       }
 
       const token = this.getToken();
-      const dlRes = await fetch(`${TELEGRAM_API_BASE}/file/bot${token}/${rawFilePath}`);
+      const dlRes = await fetch(`${TELEGRAM_API_BASE}/file/bot${token}/${rawFilePath}`, {
+        signal: AbortSignal.timeout(120_000),
+      });
       if (!dlRes.ok) {
         throw new Error(`Failed to download media from Telegram (${dlRes.status})`);
       }
@@ -1131,7 +1161,7 @@ export class TelegramBotService {
         statusMessageId: statusMsgId,
       });
 
-      if (statusMsgId) {
+      if (statusMsgId && job.status === 'queued') {
         const queuedCard = buildJobQueuedCard(
           job,
           this.hooks.getQueueDepth(),
