@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, DownloadCloud, Lock, Power, RotateCcw, Save, ShieldCheck } from 'lucide-react';
+import {
+  Check,
+  DownloadCloud,
+  Lock,
+  Plus,
+  Power,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   FORMAT_META,
   SUPPORTED_LANGUAGES,
@@ -9,6 +20,11 @@ import {
   type SystemDiagnostics,
   type WhisperModelId,
 } from '../shared/types.ts';
+import {
+  getAllModelDefinitions,
+  RECOMMENDED_CUSTOM_MODEL_TEMPLATES,
+  type WhisperQuantization,
+} from '../shared/whisperModels.ts';
 import { api } from '../lib/api.ts';
 import { formatClockTime } from '../lib/formatters.ts';
 import { TelegramBotPreview } from './TelegramBotPreview.tsx';
@@ -28,7 +44,7 @@ const BOT_COMMANDS = [
   { cmd: '/start', desc: 'Home card with one-tap presets and active chat settings' },
   { cmd: '/format', desc: 'Toggle SRT, VTT, ASS, TXT, JSON, or Burned-in MP4 inline' },
   { cmd: '/style', desc: 'Customize subtitle font, color, box backdrop & placement' },
-  { cmd: '/model', desc: 'Switch Whisper Tiny/Base and transcription language' },
+  { cmd: '/model', desc: 'Switch Whisper Tiny → Large v3 Turbo, custom models & language' },
   { cmd: '/status', desc: 'Live job status with one-tap refresh and cancel' },
   { cmd: '/cancel', desc: 'Stop your latest active or queued transcription job' },
   { cmd: '/help', desc: 'Supported audio/video types and 20 MB Bot API limit' },
@@ -64,9 +80,31 @@ export function BotSetupView({
   const [saving, setSaving] = useState(false);
   const [togglingBot, setTogglingBot] = useState(false);
   const [preloadingModel, setPreloadingModel] = useState<WhisperModelId | null>(null);
+  const [removingModelId, setRemovingModelId] = useState<string | null>(null);
+
+  const [addModelOpen, setAddModelOpen] = useState(false);
+  const [customRepoId, setCustomRepoId] = useState('');
+  const [customLabel, setCustomLabel] = useState('');
+  const [customDtype, setCustomDtype] = useState<WhisperQuantization>('q8');
+  const [customSizeMb, setCustomSizeMb] = useState(760);
+  const [customMinRamGb, setCustomMinRamGb] = useState(3.5);
+  const [addingCustomModel, setAddingCustomModel] = useState(false);
 
   const [newPasscode, setNewPasscode] = useState('');
   const [savingPasscode, setSavingPasscode] = useState(false);
+
+  const allModels = useMemo(
+    () => getAllModelDefinitions(settings?.customModels),
+    [settings?.customModels],
+  );
+  const standardModels = useMemo(
+    () => allModels.filter((m) => m.tier === 'standard'),
+    [allModels],
+  );
+  const highScaleModels = useMemo(
+    () => allModels.filter((m) => m.tier !== 'standard'),
+    [allModels],
+  );
 
   const syncFromSettings = (s: BotSettings) => {
     setDefaultModel(s.defaultModel);
@@ -207,6 +245,58 @@ export function BotSetupView({
     }
   };
 
+  const handleApplyModelTemplate = (
+    tpl: (typeof RECOMMENDED_CUSTOM_MODEL_TEMPLATES)[number],
+  ) => {
+    setCustomRepoId(tpl.repoId);
+    setCustomLabel(tpl.label);
+    setCustomDtype(tpl.dtype);
+    setCustomSizeMb(tpl.approxSizeMb);
+    setCustomMinRamGb(tpl.minRamGb);
+  };
+
+  const handleAddCustomModel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (addingCustomModel) return;
+    setAddingCustomModel(true);
+    try {
+      const res = await api.addCustomModel(authToken, {
+        repoId: customRepoId.trim(),
+        label: customLabel.trim(),
+        dtype: customDtype,
+        approxSizeMb: customSizeMb,
+        minRamGb: customMinRamGb,
+      });
+      setCustomRepoId('');
+      setCustomLabel('');
+      setCustomDtype('q8');
+      setCustomSizeMb(760);
+      setCustomMinRamGb(3.5);
+      setAddModelOpen(false);
+      onToast(
+        'success',
+        `Added custom Whisper model "${res.model.label}". Click Preload or select it in Telegram /model.`,
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not add custom Whisper model');
+    } finally {
+      setAddingCustomModel(false);
+    }
+  };
+
+  const handleRemoveCustomModel = async (id: string, label: string) => {
+    if (removingModelId) return;
+    setRemovingModelId(id);
+    try {
+      await api.removeCustomModel(authToken, id);
+      onToast('info', `Removed custom model "${label}".`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not remove custom model');
+    } finally {
+      setRemovingModelId(null);
+    }
+  };
+
   const handleSetPasscode = async (passcodeValue: string | null) => {
     setSavingPasscode(true);
     try {
@@ -336,6 +426,7 @@ export function BotSetupView({
         <TelegramBotPreview
           botUsername={botStatus?.username ?? null}
           model={defaultModel}
+          customModels={settings?.customModels}
           language={defaultLanguage}
           formats={defaultFormats}
           subtitleStyle={settings?.defaultSubtitleStyle}
@@ -401,8 +492,20 @@ export function BotSetupView({
                 onChange={(e) => setDefaultModel(e.target.value as WhisperModelId)}
                 className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
               >
-                <option value="whisper-tiny">Whisper Tiny (Fast)</option>
-                <option value="whisper-base">Whisper Base (Accurate)</option>
+                <optgroup label="Standard (Fast & Balanced)">
+                  {standardModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.shortLabel} (~{m.approxSizeMb} MB)
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="High-Scale & Custom ONNX">
+                  {highScaleModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM)
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </div>
 
@@ -611,28 +714,205 @@ export function BotSetupView({
             <div>
               <h2 className="text-sm font-semibold text-[#0F172A]">Local Whisper ONNX Models</h2>
               <p className="mt-0.5 text-xs text-[#64748B]">
-                Quantized multilingual weights cached locally on disk
+                Standard, high-scale, and custom ONNX models cached locally · FFmpeg{' '}
+                {diagnostics?.ffmpegVersion ?? 'unavailable'} · {diagnostics?.cpuCount ?? 0} cores
               </p>
             </div>
-            <span className="font-mono text-xs text-[#64748B] tabular-nums">
-              FFmpeg {diagnostics?.ffmpegVersion ?? 'unavailable'} · {diagnostics?.cpuCount ?? 0} cores
-            </span>
+            <button
+              type="button"
+              onClick={() => setAddModelOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                addModelOpen
+                  ? 'border border-[#CBD5E1] bg-[#F8FAFC] text-[#334155] hover:bg-[#F1F5F9]'
+                  : 'bg-[#0F172A] text-white hover:bg-[#1E293B]'
+              }`}
+            >
+              {addModelOpen ? (
+                <>
+                  <X className="h-3.5 w-3.5" />
+                  Close Form
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add High-Scale Model
+                </>
+              )}
+            </button>
           </div>
+
+          {addModelOpen && (
+            <form
+              onSubmit={handleAddCustomModel}
+              className="space-y-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-4"
+            >
+              <div>
+                <p className="text-xs font-semibold text-[#0F172A]">
+                  Register Custom High-Scale Hugging Face ONNX Whisper Model
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#64748B]">
+                  Pick a verified high-scale template below or enter any compatible ONNX Whisper repository slug (Transformers.js format).
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {RECOMMENDED_CUSTOM_MODEL_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.suggestedId}
+                      type="button"
+                      onClick={() => handleApplyModelTemplate(tpl)}
+                      title={tpl.note}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:border-[#2563EB] hover:text-[#1D4ED8]"
+                    >
+                      <span>{tpl.label}</span>
+                      <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                        {tpl.dtype.toUpperCase()} · ~{tpl.approxSizeMb} MB
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="custom-repo-id"
+                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                  >
+                    Hugging Face ONNX Repo ID
+                  </label>
+                  <input
+                    id="custom-repo-id"
+                    type="text"
+                    required
+                    value={customRepoId}
+                    onChange={(e) => setCustomRepoId(e.target.value)}
+                    placeholder="onnx-community/whisper-large-v3-ONNX"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="custom-model-label"
+                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                  >
+                    Display Name
+                  </label>
+                  <input
+                    id="custom-model-label"
+                    type="text"
+                    required
+                    value={customLabel}
+                    onChange={(e) => setCustomLabel(e.target.value)}
+                    placeholder="Whisper Large v3 (Full Flagship)"
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="custom-dtype"
+                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                  >
+                    Quantization
+                  </label>
+                  <select
+                    id="custom-dtype"
+                    value={customDtype}
+                    onChange={(e) => setCustomDtype(e.target.value as WhisperQuantization)}
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                  >
+                    <option value="q8">q8 (Balanced 8-bit)</option>
+                    <option value="q4">q4 (Compact 4-bit · Large)</option>
+                    <option value="fp32">fp32 (Full Precision)</option>
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="custom-size-mb"
+                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                  >
+                    Est. Disk Size (MB)
+                  </label>
+                  <input
+                    id="custom-size-mb"
+                    type="number"
+                    min={20}
+                    max={12000}
+                    value={customSizeMb}
+                    onChange={(e) => setCustomSizeMb(Number(e.target.value) || 750)}
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="custom-ram-gb"
+                    className="mb-1 block text-[11px] font-medium text-[#334155]"
+                  >
+                    Min RAM (GB)
+                  </label>
+                  <input
+                    id="custom-ram-gb"
+                    type="number"
+                    step="0.5"
+                    min={0.5}
+                    max={64}
+                    value={customMinRamGb}
+                    onChange={(e) => setCustomMinRamGb(Number(e.target.value) || 3)}
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] text-[#64748B]">
+                  High-scale models appear immediately in Bot Setup, Upload Drawer, and Telegram /model.
+                </span>
+                <button
+                  type="submit"
+                  disabled={addingCustomModel || !customRepoId.trim() || !customLabel.trim()}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#2563EB] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {addingCustomModel ? 'Adding...' : 'Register Model'}
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="flex-1 divide-y divide-[#E2E8F0]">
             {(diagnostics?.models ?? []).map((model) => {
               const isWorking = model.loading || preloadingModel === model.id;
+              const isRemoving = removingModelId === model.id;
               return (
                 <div
                   key={model.id}
-                  className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+                  className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
                 >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-[#0F172A]">{model.label}</p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <p className="text-sm font-medium text-[#0F172A]">{model.label}</p>
+                      {model.tier === 'high-scale' && (
+                        <>
+                          <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                          <span className="text-[11px] font-medium text-[#2563EB]">High-Scale</span>
+                        </>
+                      )}
+                      {model.tier === 'custom' && (
+                        <>
+                          <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                          <span className="text-[11px] font-medium text-[#7C3AED]">Custom ONNX</span>
+                        </>
+                      )}
+                    </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#64748B]">
                       <span className="font-mono">{model.repoId}</span>
                       <span aria-hidden="true">·</span>
+                      <span className="font-mono uppercase tabular-nums">{model.dtype}</span>
+                      <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">~{model.approxSizeMb} MB</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">{model.minRamGb} GB RAM</span>
                       <span aria-hidden="true">·</span>
                       <span
                         className={`font-medium ${
@@ -650,6 +930,9 @@ export function BotSetupView({
                             : 'Downloads on first use'}
                       </span>
                     </div>
+                    {model.lastError && !isWorking && (
+                      <p className="mt-1 text-[11px] text-[#DC2626]">{model.lastError}</p>
+                    )}
                     {isWorking && model.downloadProgress !== null && (
                       <div className="mt-2 h-1.5 w-56 overflow-hidden rounded-full bg-[#E2E8F0]">
                         <div
@@ -660,15 +943,29 @@ export function BotSetupView({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handlePreloadModel(model.id)}
-                    disabled={isWorking}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40"
-                  >
-                    <DownloadCloud className="h-3.5 w-3.5 text-[#475569]" />
-                    {model.cached ? 'Verify / Warm' : isWorking ? 'Downloading...' : 'Preload'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handlePreloadModel(model.id)}
+                      disabled={isWorking || isRemoving}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40"
+                    >
+                      <DownloadCloud className="h-3.5 w-3.5 text-[#475569]" />
+                      {model.cached ? 'Verify / Warm' : isWorking ? 'Downloading...' : 'Preload'}
+                    </button>
+                    {!model.builtIn && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomModel(model.id, model.label)}
+                        disabled={isWorking || isRemoving}
+                        aria-label={`Remove ${model.label}`}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

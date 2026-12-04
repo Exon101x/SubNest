@@ -1,6 +1,7 @@
 import type {
   BotSettings,
   BotStatus,
+  CustomWhisperModelConfig,
   JobRecord,
   QueueSnapshot,
   SubtitleFormat,
@@ -228,6 +229,29 @@ export const api = {
     return requestJson('/api/models/preload', token, {
       method: 'POST',
       body: JSON.stringify({ modelId }),
+    });
+  },
+
+  addCustomModel(
+    token: string | null,
+    payload: Partial<CustomWhisperModelConfig>,
+  ): Promise<{
+    model: CustomWhisperModelConfig;
+    settings: BotSettings;
+    diagnostics: SystemDiagnostics;
+  }> {
+    return requestJson('/api/models/custom', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  removeCustomModel(
+    token: string | null,
+    id: string,
+  ): Promise<{ ok: boolean; settings: BotSettings; diagnostics: SystemDiagnostics }> {
+    return requestJson(`/api/models/custom/${encodeURIComponent(id)}`, token, {
+      method: 'DELETE',
     });
   },
 };

@@ -327,9 +327,9 @@ app.post('/api/jobs/upload', requireAdminAuth, (req, res) => {
       return;
     }
 
-    const rawModel = typeof req.body?.model === 'string' ? req.body.model : undefined;
+    const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
     const model: WhisperModelId | undefined =
-      rawModel === 'whisper-tiny' || rawModel === 'whisper-base' ? rawModel : undefined;
+      rawModel && jobManager.isValidModelId(rawModel) ? rawModel : undefined;
     const language = typeof req.body?.language === 'string' ? req.body.language.trim() : undefined;
 
     let requestedFormats: SubtitleFormat[] | undefined;
@@ -493,9 +493,9 @@ app.post('/api/bot/toggle', requireAdminAuth, async (req, res) => {
 });
 
 app.post('/api/models/preload', requireAdminAuth, async (req, res) => {
-  const modelId = req.body?.modelId as WhisperModelId;
-  if (modelId !== 'whisper-tiny' && modelId !== 'whisper-base') {
-    res.status(400).json({ error: 'Invalid Whisper model identifier' });
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+  if (!modelId || !jobManager.isValidModelId(modelId)) {
+    res.status(400).json({ error: 'Invalid or unregistered Whisper model identifier' });
     return;
   }
   try {
@@ -506,6 +506,31 @@ app.post('/api/models/preload', requireAdminAuth, async (req, res) => {
       error: err instanceof Error ? err.message : 'Failed to preload Whisper model',
     });
   }
+});
+
+app.post('/api/models/custom', requireAdminAuth, (req, res) => {
+  const result = jobManager.addCustomModel({
+    id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+    label: typeof req.body?.label === 'string' ? req.body.label : undefined,
+    repoId: typeof req.body?.repoId === 'string' ? req.body.repoId : undefined,
+    approxSizeMb: req.body?.approxSizeMb,
+    minRamGb: req.body?.minRamGb,
+    dtype: req.body?.dtype,
+  });
+  if (!result.model) {
+    res.status(400).json({ error: result.error || 'Could not register custom Whisper model' });
+    return;
+  }
+  res.status(201).json(result);
+});
+
+app.delete('/api/models/custom/:id', requireAdminAuth, (req, res) => {
+  const result = jobManager.removeCustomModel(String(req.params.id));
+  if (!result.ok) {
+    res.status(404).json({ error: result.error || 'Custom model not found' });
+    return;
+  }
+  res.json(result);
 });
 
 // Clean JSON error handler for malformed API payloads and unexpected route errors

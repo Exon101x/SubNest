@@ -358,6 +358,7 @@ export default function App() {
         jobId={inspectJobId}
         onClose={() => setInspectJobId(null)}
         authToken={store.authToken}
+        customModels={store.settings?.customModels}
         onActionSuccess={(msg) => store.pushToast('success', msg)}
         onActionError={(msg) => store.pushToast('error', msg)}
       />

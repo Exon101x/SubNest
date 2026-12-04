@@ -75,14 +75,15 @@ export function QueueMonitorView({
   const completedCount = jobs.filter((j) => j.status === 'completed').length;
   const recentCompleted = jobs.filter((j) => j.status === 'completed').slice(0, 5);
 
-  const tinyBaselineBps = useMemo(
-    () => computeModelBaselineBytesPerSec(jobs, 'whisper-tiny'),
-    [jobs],
-  );
-  const baseBaselineBps = useMemo(
-    () => computeModelBaselineBytesPerSec(jobs, 'whisper-base'),
-    [jobs],
-  );
+  const modelBaselines = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const job of activeJobs) {
+      if (!map.has(job.model)) {
+        map.set(job.model, computeModelBaselineBytesPerSec(jobs, job.model));
+      }
+    }
+    return map;
+  }, [activeJobs, jobs]);
 
   const [trackerSnapshot, setTrackerSnapshot] = useState<Map<string, JobSpeedTracker>>(
     () => new Map(),
@@ -95,7 +96,8 @@ export function QueueMonitorView({
       fileSizeBytes: job.fileSizeBytes,
       progress: job.progress,
       startedAt: job.startedAt,
-      baselineBps: job.model === 'whisper-base' ? baseBaselineBps : tinyBaselineBps,
+      baselineBps:
+        modelBaselines.get(job.model) ?? computeModelBaselineBytesPerSec(jobs, job.model),
     }));
     syncJobSpeedTrackers({
       activeJobs: busyInputs,
@@ -103,7 +105,7 @@ export function QueueMonitorView({
       trackers: speedTrackersRef.current,
     });
     setTrackerSnapshot(new Map(speedTrackersRef.current));
-  }, [activeJobs, baseBaselineBps, tinyBaselineBps]);
+  }, [activeJobs, jobs, modelBaselines]);
 
   useEffect(() => {
     if (activeJobs.length === 0 && !hasRetryCountdown) return;
@@ -154,6 +156,7 @@ export function QueueMonitorView({
   };
 
   const cachedModels = diagnostics?.models.filter((m) => m.cached).length ?? 0;
+  const totalModels = diagnostics?.models.length ?? 5;
   const maxWorkers = diagnostics?.maxWorkers ?? settings?.maxConcurrentJobs ?? 2;
   const maxQueueDepth = settings?.maxQueueDepth ?? 50;
 
@@ -210,7 +213,7 @@ export function QueueMonitorView({
             {completedCount}
           </p>
           <p className="mt-1 text-xs text-[#64748B]">
-            {cachedModels}/2 Whisper models cached
+            {cachedModels}/{totalModels} Whisper models cached
           </p>
         </div>
 
@@ -343,7 +346,8 @@ export function QueueMonitorView({
               }
 
               const baselineBps =
-                slot.model === 'whisper-base' ? baseBaselineBps : tinyBaselineBps;
+                (slot.model ? modelBaselines.get(slot.model) : undefined) ??
+                computeModelBaselineBytesPerSec(jobs, slot.model);
               const etaEstimate = estimateJobRemaining({
                 jobId: slot.jobId!,
                 fileSizeBytes: job?.fileSizeBytes ?? 0,

@@ -23,6 +23,10 @@ import {
 } from '../src/shared/types.ts';
 import { sanitizeSubtitleStyle } from '../src/shared/subtitleStyles.ts';
 import {
+  validateCustomModelInput,
+  type CustomWhisperModelConfig,
+} from '../src/shared/whisperModels.ts';
+import {
   AsyncSemaphore,
   computeRetryBackoffMs,
   isTransientError,
@@ -61,7 +65,13 @@ import {
   buildJobProgressCard,
   buildJobRetryCard,
 } from './telegramUi.ts';
-import { ensureWhisperModel, getModelStatuses, transcribePcm16k } from './whisperEngine.ts';
+import {
+  ensureWhisperModel,
+  getModelStatuses,
+  isRegisteredWhisperModel,
+  syncCustomWhisperModels,
+  transcribePcm16k,
+} from './whisperEngine.ts';
 
 const VALID_FORMATS: SubtitleFormat[] = ['srt', 'vtt', 'ass', 'txt', 'json', 'burned_mp4'];
 
@@ -100,6 +110,10 @@ export class JobManager {
   constructor() {
     const loaded = loadPersistedState();
     this.state = loaded.state;
+    syncCustomWhisperModels(this.state.settings.customModels ?? []);
+    if (!isRegisteredWhisperModel(this.state.settings.defaultModel)) {
+      this.state.settings.defaultModel = 'whisper-tiny';
+    }
     this.recoveredOnBoot = loaded.recoveredCount;
     this.lastSample = this.resourceMonitor.sample();
 
@@ -479,7 +493,7 @@ export class JobManager {
     if (typeof partial.botEnabled === 'boolean') {
       next.botEnabled = partial.botEnabled;
     }
-    if (partial.defaultModel === 'whisper-tiny' || partial.defaultModel === 'whisper-base') {
+    if (typeof partial.defaultModel === 'string' && isRegisteredWhisperModel(partial.defaultModel)) {
       next.defaultModel = partial.defaultModel;
     }
     if (typeof partial.defaultLanguage === 'string' && partial.defaultLanguage.trim()) {
@@ -569,7 +583,99 @@ export class JobManager {
     return this.telegramBot.stop();
   }
 
+  public isValidModelId(modelId: string): boolean {
+    return isRegisteredWhisperModel(modelId);
+  }
+
+  public addCustomModel(input: Partial<CustomWhisperModelConfig>): {
+    model?: CustomWhisperModelConfig;
+    settings?: BotSettings;
+    diagnostics?: SystemDiagnostics;
+    error?: string;
+  } {
+    const existing = this.state.settings.customModels ?? [];
+    if (existing.length >= 12) {
+      return { error: 'Maximum of 12 custom Whisper models reached. Remove one before adding another.' };
+    }
+
+    const validated = validateCustomModelInput(input);
+    if (!validated.model) {
+      return { error: validated.error || 'Invalid custom model configuration' };
+    }
+    const model = validated.model;
+
+    if (existing.some((m) => m.id === model.id)) {
+      return { error: `A custom model with ID "${model.id}" already exists.` };
+    }
+    if (existing.some((m) => m.repoId.toLowerCase() === model.repoId.toLowerCase())) {
+      return { error: `Repository "${model.repoId}" is already registered.` };
+    }
+
+    this.state.settings = {
+      ...this.state.settings,
+      customModels: [...existing, model],
+    };
+    syncCustomWhisperModels(this.state.settings.customModels);
+    savePersistedState(this.state);
+
+    const diagnostics = this.getDiagnostics();
+    this.broadcast({ type: 'settings:updated', payload: this.state.settings });
+    this.broadcast({ type: 'diagnostics:updated', payload: diagnostics });
+    this.addLog(
+      'info',
+      'whisper',
+      `Registered custom Whisper ONNX model "${model.label}" (${model.repoId}, ${model.dtype}).`,
+    );
+
+    return { model, settings: this.state.settings, diagnostics };
+  }
+
+  public removeCustomModel(id: string): {
+    ok: boolean;
+    settings?: BotSettings;
+    diagnostics?: SystemDiagnostics;
+    error?: string;
+  } {
+    const existing = this.state.settings.customModels ?? [];
+    const target = existing.find((m) => m.id === id);
+    if (!target) {
+      return { ok: false, error: 'Custom model not found' };
+    }
+
+    const nextCustom = existing.filter((m) => m.id !== id);
+    const nextDefault =
+      this.state.settings.defaultModel === id ? 'whisper-base' : this.state.settings.defaultModel;
+
+    this.state.settings = {
+      ...this.state.settings,
+      customModels: nextCustom,
+      defaultModel: nextDefault,
+    };
+
+    for (const chatId of Object.keys(this.state.chatPreferences)) {
+      if (this.state.chatPreferences[chatId].model === id) {
+        this.state.chatPreferences[chatId] = {
+          ...this.state.chatPreferences[chatId],
+          model: nextDefault,
+        };
+      }
+    }
+
+    syncCustomWhisperModels(nextCustom);
+    savePersistedState(this.state);
+
+    const diagnostics = this.getDiagnostics();
+    this.broadcast({ type: 'settings:updated', payload: this.state.settings });
+    this.broadcast({ type: 'diagnostics:updated', payload: diagnostics });
+    this.addLog('info', 'whisper', `Removed custom Whisper model "${target.label}" (${target.repoId}).`);
+
+    return { ok: true, settings: this.state.settings, diagnostics };
+  }
+
   public async preloadModel(modelId: WhisperModelId): Promise<SystemDiagnostics> {
+    if (!isRegisteredWhisperModel(modelId)) {
+      throw new Error(`Whisper model "${modelId}" is not registered.`);
+    }
     this.addLog('info', 'whisper', `Preloading local model ${modelId}...`);
     let lastEmit = 0;
     await ensureWhisperModel(modelId, (pct, detail) => {
@@ -668,7 +774,10 @@ export class JobManager {
       durationSec: params.durationSec ?? null,
       videoWidth: null,
       videoHeight: null,
-      model: params.model ?? this.state.settings.defaultModel,
+      model:
+        params.model && isRegisteredWhisperModel(params.model)
+          ? params.model
+          : this.state.settings.defaultModel,
       language: params.language ?? this.state.settings.defaultLanguage,
       requestedFormats,
       subtitleStyle: resolvedStyle,
@@ -809,7 +918,7 @@ export class JobManager {
       };
     }
 
-    if (overrides?.model === 'whisper-tiny' || overrides?.model === 'whisper-base') {
+    if (overrides?.model && isRegisteredWhisperModel(overrides.model)) {
       job.model = overrides.model;
     }
     if (overrides?.language) {

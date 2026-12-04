@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { env, pipeline } from '@huggingface/transformers';
 import type { SubtitleSegment, WhisperModelId, WhisperModelStatus } from '../src/shared/types.ts';
+import {
+  BUILTIN_WHISPER_MODELS,
+  customConfigToDefinition,
+  type CustomWhisperModelConfig,
+  type WhisperModelDefinition,
+} from '../src/shared/whisperModels.ts';
 import { normalizeSegments } from './subtitleFormatters.ts';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.whisper-cache');
@@ -10,28 +16,6 @@ fs.mkdirSync(CACHE_DIR, { recursive: true });
 env.cacheDir = CACHE_DIR;
 env.allowLocalModels = true;
 env.allowRemoteModels = true;
-
-interface ModelDefinition {
-  id: WhisperModelId;
-  label: string;
-  repoId: string;
-  approxSizeMb: number;
-}
-
-const MODEL_DEFS: Record<WhisperModelId, ModelDefinition> = {
-  'whisper-tiny': {
-    id: 'whisper-tiny',
-    label: 'Whisper Tiny (Multilingual)',
-    repoId: 'Xenova/whisper-tiny',
-    approxSizeMb: 42,
-  },
-  'whisper-base': {
-    id: 'whisper-base',
-    label: 'Whisper Base (Multilingual)',
-    repoId: 'Xenova/whisper-base',
-    approxSizeMb: 77,
-  },
-};
 
 type AsrPipeline = (
   audio: Float32Array,
@@ -49,22 +33,61 @@ interface ModelRuntimeState {
   lastError: string | null;
 }
 
-const runtimeState: Record<WhisperModelId, ModelRuntimeState> = {
-  'whisper-tiny': {
-    instance: null,
-    loadingPromise: null,
-    loading: false,
-    downloadProgress: null,
-    lastError: null,
-  },
-  'whisper-base': {
-    instance: null,
-    loadingPromise: null,
-    loading: false,
-    downloadProgress: null,
-    lastError: null,
-  },
-};
+const modelRegistry = new Map<string, WhisperModelDefinition>();
+const runtimeState = new Map<string, ModelRuntimeState>();
+
+function ensureRuntimeEntry(id: string): ModelRuntimeState {
+  let st = runtimeState.get(id);
+  if (!st) {
+    st = {
+      instance: null,
+      loadingPromise: null,
+      loading: false,
+      downloadProgress: null,
+      lastError: null,
+    };
+    runtimeState.set(id, st);
+  }
+  return st;
+}
+
+for (const def of BUILTIN_WHISPER_MODELS) {
+  modelRegistry.set(def.id, def);
+  ensureRuntimeEntry(def.id);
+}
+
+export function syncCustomWhisperModels(customModels: ReadonlyArray<CustomWhisperModelConfig>): void {
+  const customIds = new Set(customModels.map((m) => m.id));
+
+  // Remove deleted custom models from registry and release in-memory handles
+  for (const [id, def] of Array.from(modelRegistry.entries())) {
+    if (!def.builtIn && !customIds.has(id)) {
+      modelRegistry.delete(id);
+      runtimeState.delete(id);
+    }
+  }
+
+  // Register or update active custom models
+  for (const cfg of customModels) {
+    const def = customConfigToDefinition(cfg);
+    const prev = modelRegistry.get(def.id);
+    modelRegistry.set(def.id, def);
+    const st = ensureRuntimeEntry(def.id);
+    if (prev && (prev.repoId !== def.repoId || prev.dtype !== def.dtype)) {
+      st.instance = null;
+      st.downloadProgress = null;
+      st.lastError = null;
+    }
+  }
+}
+
+export function isRegisteredWhisperModel(modelId: string): boolean {
+  return modelRegistry.has(modelId);
+}
+
+export function getRegisteredWhisperModels(): WhisperModelDefinition[] {
+  return Array.from(modelRegistry.values());
+}
 
 function isModelCachedOnDisk(repoId: string): boolean {
   const modelDir = path.join(CACHE_DIR, ...repoId.split('/'));
@@ -83,14 +106,19 @@ function isModelCachedOnDisk(repoId: string): boolean {
 }
 
 export function getModelStatuses(): WhisperModelStatus[] {
-  return (Object.keys(MODEL_DEFS) as WhisperModelId[]).map((id) => {
-    const def = MODEL_DEFS[id];
-    const st = runtimeState[id];
+  return Array.from(modelRegistry.values()).map((def) => {
+    const st = ensureRuntimeEntry(def.id);
     return {
       id: def.id,
       label: def.label,
+      shortLabel: def.shortLabel,
       repoId: def.repoId,
       approxSizeMb: def.approxSizeMb,
+      minRamGb: def.minRamGb,
+      paramsLabel: def.paramsLabel,
+      tier: def.tier,
+      dtype: def.dtype,
+      builtIn: def.builtIn,
       cached: st.instance !== null || isModelCachedOnDisk(def.repoId),
       loading: st.loading,
       downloadProgress: st.downloadProgress,
@@ -103,8 +131,11 @@ export async function ensureWhisperModel(
   modelId: WhisperModelId,
   onStatusUpdate?: (progress: number | null, detail: string) => void,
 ): Promise<AsrPipeline> {
-  const def = MODEL_DEFS[modelId];
-  const st = runtimeState[modelId];
+  const def = modelRegistry.get(modelId);
+  if (!def) {
+    throw new Error(`Whisper model "${modelId}" is not registered.`);
+  }
+  const st = ensureRuntimeEntry(modelId);
 
   if (st.instance) {
     return st.instance;
@@ -120,36 +151,52 @@ export async function ensureWhisperModel(
 
   const fileProgress = new Map<string, number>();
 
+  const makeProgressCallback = () => (info: {
+    status?: string;
+    file?: string;
+    progress?: number;
+  }) => {
+    if (info.file && typeof info.progress === 'number') {
+      fileProgress.set(info.file, info.progress);
+      const values = Array.from(fileProgress.values());
+      const avg = Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+      st.downloadProgress = Math.min(99, Math.max(0, avg));
+      onStatusUpdate?.(
+        st.downloadProgress,
+        `Loading ${def.shortLabel} (${st.downloadProgress}%)`,
+      );
+    } else if (info.status === 'ready') {
+      st.downloadProgress = 100;
+      onStatusUpdate?.(100, `${def.shortLabel} ready locally`);
+    }
+  };
+
   const loadPromise = (async () => {
     try {
-      const asr = await pipeline('automatic-speech-recognition', def.repoId, {
-        dtype: 'q8',
-        progress_callback: (info: {
-          status?: string;
-          file?: string;
-          progress?: number;
-        }) => {
-          if (info.file && typeof info.progress === 'number') {
-            fileProgress.set(info.file, info.progress);
-            const values = Array.from(fileProgress.values());
-            const avg = Math.round(values.reduce((a, b) => a + b, 0) / values.length);
-            st.downloadProgress = Math.min(99, Math.max(0, avg));
-            onStatusUpdate?.(
-              st.downloadProgress,
-              `Loading ${def.label} (${st.downloadProgress}%)`,
-            );
-          } else if (info.status === 'ready') {
-            st.downloadProgress = 100;
-            onStatusUpdate?.(100, `${def.label} ready locally`);
-          }
-        },
-      });
+      let asr: unknown;
+      try {
+        asr = await pipeline('automatic-speech-recognition', def.repoId, {
+          dtype: def.dtype,
+          progress_callback: makeProgressCallback(),
+        });
+      } catch (primaryErr) {
+        // Fallback to q8 if a custom/turbo repo does not publish the requested q4/fp32 graph
+        if (def.dtype !== 'q8') {
+          fileProgress.clear();
+          asr = await pipeline('automatic-speech-recognition', def.repoId, {
+            dtype: 'q8',
+            progress_callback: makeProgressCallback(),
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
 
-      const typedAsr = asr as unknown as AsrPipeline;
+      const typedAsr = asr as AsrPipeline;
       st.instance = typedAsr;
       st.loading = false;
       st.downloadProgress = 100;
-      onStatusUpdate?.(100, `${def.label} loaded in local memory`);
+      onStatusUpdate?.(100, `${def.shortLabel} loaded in local memory`);
       return typedAsr;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load Whisper model';

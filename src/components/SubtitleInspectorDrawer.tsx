@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Copy, Check, Download, Palette, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import {
   FORMAT_META,
+  type CustomWhisperModelConfig,
   type SubtitleAlignment,
   type SubtitleFormat,
   type SubtitleStyle,
@@ -15,6 +16,7 @@ import {
   SUBTITLE_STYLE_PRESETS,
   type SubtitleFontFamily,
 } from '../shared/subtitleStyles.ts';
+import { getAllModelDefinitions } from '../shared/whisperModels.ts';
 import { api, type JobDetailResponse } from '../lib/api.ts';
 import {
   formatBytes,
@@ -29,6 +31,7 @@ interface SubtitleInspectorDrawerProps {
   jobId: string | null;
   onClose: () => void;
   authToken: string | null;
+  customModels?: CustomWhisperModelConfig[];
   onActionSuccess: (msg: string) => void;
   onActionError: (msg: string) => void;
 }
@@ -41,6 +44,7 @@ export function SubtitleInspectorDrawer({
   jobId,
   onClose,
   authToken,
+  customModels,
   onActionSuccess,
   onActionError,
 }: SubtitleInspectorDrawerProps) {
@@ -75,7 +79,13 @@ export function SubtitleInspectorDrawer({
       .then((res) => {
         if (!cancelled) {
           setDetail(res);
-          setRerunModel(res.job.model === 'whisper-tiny' ? 'whisper-base' : 'whisper-tiny');
+          setRerunModel(
+            res.job.model === 'whisper-tiny'
+              ? 'whisper-base'
+              : res.job.model === 'whisper-base'
+                ? 'whisper-small'
+                : 'whisper-large-v3-turbo',
+          );
           setStyleDraft(sanitizeSubtitleStyle(res.job.subtitleStyle, DEFAULT_SUBTITLE_STYLE));
           setReburnMp4(
             !res.job.sourceDeleted &&
@@ -586,8 +596,11 @@ export function SubtitleInspectorDrawer({
                       onChange={(e) => setRerunModel(e.target.value as WhisperModelId)}
                       className="rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
                     >
-                      <option value="whisper-tiny">Whisper Tiny</option>
-                      <option value="whisper-base">Whisper Base</option>
+                      {getAllModelDefinitions(customModels).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.shortLabel}
+                        </option>
+                      ))}
                     </select>
                     <button
                       type="button"

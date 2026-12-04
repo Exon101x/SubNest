@@ -20,7 +20,9 @@ import {
   SUBTITLE_FONTS,
   type SubtitleStylePresetId,
 } from '../src/shared/subtitleStyles.ts';
+import { getModelLabel } from '../src/shared/whisperModels.ts';
 import { assertPathInside, sanitizeFileName, UPLOADS_DIR } from './storage.ts';
+import { isRegisteredWhisperModel } from './whisperEngine.ts';
 import {
   buildFormatCard,
   buildHelpCard,
@@ -281,7 +283,7 @@ export class TelegramBotService {
           { command: 'start', description: 'Welcome & current local Whisper settings' },
           { command: 'format', description: 'Choose subtitle formats (SRT, VTT, ASS, TXT, JSON, MP4)' },
           { command: 'style', description: 'Customize subtitle font, color, box & placement' },
-          { command: 'model', description: 'Select local Whisper model (Tiny/Base) & language' },
+          { command: 'model', description: 'Select Whisper model (Tiny to Large v3 Turbo) & language' },
           { command: 'status', description: 'Check your active transcription jobs & queue' },
           { command: 'cancel', description: 'Cancel your latest queued or active job' },
           { command: 'help', description: 'Supported media types & privacy details' },
@@ -423,7 +425,7 @@ export class TelegramBotService {
         return;
       }
       if (target === 'model') {
-        const card = buildModelCard(prefs);
+        const card = buildModelCard(prefs, settings.customModels);
         await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
         return;
       }
@@ -598,17 +600,17 @@ export class TelegramBotService {
     }
 
     if (data.startsWith('model:')) {
-      const model = data.slice(6) as WhisperModelId;
-      if (model !== 'whisper-tiny' && model !== 'whisper-base') {
-        await answerCallback();
+      const model = data.slice(6).trim();
+      if (!isRegisteredWhisperModel(model)) {
+        await answerCallback('Model is no longer available');
         return;
       }
       const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
         ...prev,
         model,
       }));
-      await answerCallback(`Model set to ${updated.model}`);
-      const card = buildModelCard(updated);
+      await answerCallback(`Model set to ${getModelLabel(updated.model, settings.customModels)}`);
+      const card = buildModelCard(updated, settings.customModels);
       await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
       return;
     }
@@ -624,7 +626,7 @@ export class TelegramBotService {
         language: code,
       }));
       await answerCallback(`Language set to ${code === 'auto' ? 'Auto' : code.toUpperCase()}`);
-      const card = buildModelCard(updated);
+      const card = buildModelCard(updated, settings.customModels);
       await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
       return;
     }
@@ -674,7 +676,7 @@ export class TelegramBotService {
     }
 
     if (text.startsWith('/model') || text.startsWith('/settings')) {
-      const card = buildModelCard(prefs);
+      const card = buildModelCard(prefs, settings.customModels);
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }

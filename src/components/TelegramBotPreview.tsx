@@ -3,6 +3,7 @@ import { RotateCcw } from 'lucide-react';
 import {
   FORMAT_META,
   SUPPORTED_LANGUAGES,
+  type CustomWhisperModelConfig,
   type SubtitleFormat,
   type SubtitleStyle,
   type WhisperModelId,
@@ -12,12 +13,14 @@ import {
   getAlignmentLabel,
   SUBTITLE_STYLE_PRESETS,
 } from '../shared/subtitleStyles.ts';
+import { getModelLabel } from '../shared/whisperModels.ts';
 
 type PreviewMode = 'start' | 'format' | 'style' | 'progress';
 
 interface TelegramBotPreviewProps {
   botUsername: string | null;
   model: WhisperModelId;
+  customModels?: CustomWhisperModelConfig[];
   language: string;
   formats: SubtitleFormat[];
   subtitleStyle?: SubtitleStyle;
@@ -36,6 +39,7 @@ function buildProgressBar(pct: number): string {
 export function TelegramBotPreview({
   botUsername,
   model,
+  customModels,
   language,
   formats,
   subtitleStyle,
@@ -50,7 +54,7 @@ export function TelegramBotPreview({
   const stylePresetName =
     SUBTITLE_STYLE_PRESETS.find((p) => p.id === activeStyle.presetId)?.name ??
     `Custom (${activeStyle.fontFamily})`;
-  const modelLabel = model === 'whisper-base' ? 'Whisper Base' : 'Whisper Tiny';
+  const modelLabel = getModelLabel(model, customModels);
   const langLabel =
     SUPPORTED_LANGUAGES.find((l) => l.code === language)?.label ?? language.toUpperCase();
   const formatList = formats.map((f) => FORMAT_META[f].shortLabel).join(', ');

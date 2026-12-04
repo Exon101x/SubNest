@@ -14,6 +14,7 @@ import {
   sanitizeSubtitleStyle,
   SUBTITLE_STYLE_PRESETS,
 } from '../shared/subtitleStyles.ts';
+import { getAllModelDefinitions } from '../shared/whisperModels.ts';
 import { api } from '../lib/api.ts';
 import { formatBytes, formatDuration } from '../lib/formatters.ts';
 
@@ -337,8 +338,29 @@ export function UploadMediaDrawer({
                 onChange={(e) => setModel(e.target.value as WhisperModelId)}
                 className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
               >
-                <option value="whisper-tiny">Whisper Tiny (Fast · ~42 MB)</option>
-                <option value="whisper-base">Whisper Base (Accurate · ~77 MB)</option>
+                {(() => {
+                  const allModels = getAllModelDefinitions(settings?.customModels);
+                  const standard = allModels.filter((m) => m.tier === 'standard');
+                  const highScale = allModels.filter((m) => m.tier !== 'standard');
+                  return (
+                    <>
+                      <optgroup label="Standard (Fast & Balanced)">
+                        {standard.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.shortLabel} (~{m.approxSizeMb} MB)
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="High-Scale & Custom ONNX">
+                        {highScale.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM)
+                          </option>
+                        ))}
+                      </optgroup>
+                    </>
+                  );
+                })()}
               </select>
             </div>
 

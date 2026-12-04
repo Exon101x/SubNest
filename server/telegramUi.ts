@@ -12,6 +12,11 @@ import {
   getAlignmentLabel,
   SUBTITLE_STYLE_PRESETS,
 } from '../src/shared/subtitleStyles.ts';
+import {
+  getAllModelDefinitions,
+  getModelLabel,
+  type CustomWhisperModelConfig,
+} from '../src/shared/whisperModels.ts';
 
 export type TelegramPresetId = 'fast_voice' | 'accurate_video' | 'burned_mp4';
 
@@ -60,8 +65,11 @@ export function renderProgressBar(progress: number, width = 10): string {
   return `${'▓'.repeat(filled)}${'░'.repeat(Math.max(0, width - filled))} ${clamped}%`;
 }
 
-function modelDisplayName(model: WhisperModelId): string {
-  return model === 'whisper-base' ? 'Whisper Base' : 'Whisper Tiny';
+function modelDisplayName(
+  model: WhisperModelId,
+  customModels?: ReadonlyArray<CustomWhisperModelConfig>,
+): string {
+  return getModelLabel(model, customModels);
 }
 
 function languageDisplayName(code: string): string {
@@ -232,7 +240,10 @@ export function buildStyleCard(prefs: ChatPreferences): {
   return { text, replyMarkup };
 }
 
-export function buildModelCard(prefs: ChatPreferences): {
+export function buildModelCard(
+  prefs: ChatPreferences,
+  customModels?: ReadonlyArray<CustomWhisperModelConfig>,
+): {
   text: string;
   replyMarkup: Record<string, unknown>;
 } {
@@ -250,26 +261,27 @@ export function buildModelCard(prefs: ChatPreferences): {
     langRows.push(langButtons.slice(i, i + 3));
   }
 
+  const allModels = getAllModelDefinitions(customModels);
+  const modelButtons = allModels.map((m) => ({
+    text: `${prefs.model === m.id ? '✓ ' : ''}${m.shortLabel}${m.tier === 'high-scale' ? ' ★' : ''}`,
+    callback_data: `model:${m.id}`,
+  }));
+  const modelRows: Array<Array<{ text: string; callback_data: string }>> = [];
+  for (let i = 0; i < modelButtons.length; i += 2) {
+    modelRows.push(modelButtons.slice(i, i + 2));
+  }
+
   const text = [
     '<b>Local Whisper Engine Settings</b>',
     '',
-    `<b>Model:</b> <code>${escapeHtml(modelDisplayName(prefs.model))}</code>`,
+    `<b>Model:</b> <code>${escapeHtml(modelDisplayName(prefs.model, customModels))}</code>`,
     `<b>Language:</b> <code>${escapeHtml(languageDisplayName(prefs.language))}</code>`,
-    '<i>Tiny prioritizes speed; Base improves multilingual accuracy.</i>',
+    '<i>Tiny/Base prioritize speed; Small, Medium &amp; Large v3 Turbo (★) deliver high-scale accuracy.</i>',
   ].join('\n');
 
   const replyMarkup = {
     inline_keyboard: [
-      [
-        {
-          text: `${prefs.model === 'whisper-tiny' ? '✓ ' : ''}Whisper Tiny (Fast)`,
-          callback_data: 'model:whisper-tiny',
-        },
-        {
-          text: `${prefs.model === 'whisper-base' ? '✓ ' : ''}Whisper Base (Accurate)`,
-          callback_data: 'model:whisper-base',
-        },
-      ],
+      ...modelRows,
       ...langRows,
       [
         { text: 'Configure Formats', callback_data: 'nav:format' },

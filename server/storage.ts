@@ -12,6 +12,7 @@ import {
   DEFAULT_SUBTITLE_STYLE,
   sanitizeSubtitleStyle,
 } from '../src/shared/subtitleStyles.ts';
+import { sanitizeCustomModels } from '../src/shared/whisperModels.ts';
 
 export const DATA_ROOT = path.resolve(process.cwd(), '.sublocal-data');
 export const UPLOADS_DIR = path.join(DATA_ROOT, 'uploads');
@@ -36,6 +37,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
   defaultLanguage: 'auto',
   defaultFormats: ['srt', 'vtt', 'ass', 'txt'],
   defaultSubtitleStyle: { ...DEFAULT_SUBTITLE_STYLE },
+  customModels: [],
   allowedChatIds: [],
   autoDeleteSourceMedia: true,
   maxDurationMinutes: 30,
@@ -99,6 +101,7 @@ export function loadPersistedState(): { state: PersistedState; recoveredCount: n
         parsed.settings?.defaultSubtitleStyle,
         DEFAULT_SUBTITLE_STYLE,
       ),
+      customModels: sanitizeCustomModels(parsed.settings?.customModels),
     };
 
     const validSourcePaths: Record<string, string> = {};

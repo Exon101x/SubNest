@@ -1,4 +1,9 @@
 import type { SubtitleStyle } from './subtitleStyles.ts';
+import type {
+  CustomWhisperModelConfig,
+  WhisperModelTier,
+  WhisperQuantization,
+} from './whisperModels.ts';
 
 export type {
   SubtitleAlignment,
@@ -8,9 +13,16 @@ export type {
   SubtitleStylePresetId,
 } from './subtitleStyles.ts';
 
+export type {
+  CustomWhisperModelConfig,
+  WhisperModelDefinition,
+  WhisperModelTier,
+  WhisperQuantization,
+} from './whisperModels.ts';
+
 export type SubtitleFormat = 'srt' | 'vtt' | 'ass' | 'txt' | 'json' | 'burned_mp4';
 
-export type WhisperModelId = 'whisper-tiny' | 'whisper-base';
+export type WhisperModelId = string;
 
 export type JobSource = 'telegram' | 'local_upload';
 
@@ -91,6 +103,7 @@ export interface BotSettings {
   defaultLanguage: string;
   defaultFormats: SubtitleFormat[];
   defaultSubtitleStyle: SubtitleStyle;
+  customModels: CustomWhisperModelConfig[];
   allowedChatIds: string[];
   autoDeleteSourceMedia: boolean;
   maxDurationMinutes: number;
@@ -115,8 +128,14 @@ export interface BotStatus {
 export interface WhisperModelStatus {
   id: WhisperModelId;
   label: string;
+  shortLabel: string;
   repoId: string;
   approxSizeMb: number;
+  minRamGb: number;
+  paramsLabel: string;
+  tier: WhisperModelTier;
+  dtype: WhisperQuantization;
+  builtIn: boolean;
   cached: boolean;
   loading: boolean;
   downloadProgress: number | null;

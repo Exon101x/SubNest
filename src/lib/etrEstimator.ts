@@ -4,10 +4,14 @@ export const LOAD_WARNING_THRESHOLD_PCT = 85;
 
 // Conservative local CPU throughput baselines (bytes/sec) used during early progress
 // before enough live progress samples accumulate or when no completed history exists.
-const DEFAULT_MODEL_BASELINE_BPS: Record<WhisperModelId, number> = {
+const DEFAULT_MODEL_BASELINE_BPS: Record<string, number> = {
   'whisper-tiny': 460 * 1024, // ~0.45 MB/s
   'whisper-base': 256 * 1024, // ~0.25 MB/s
+  'whisper-small': 140 * 1024, // ~0.14 MB/s
+  'whisper-medium': 72 * 1024, // ~0.07 MB/s
+  'whisper-large-v3-turbo': 88 * 1024, // ~0.09 MB/s
 };
+const FALLBACK_CUSTOM_MODEL_BPS = 95 * 1024;
 
 export interface JobSpeedTracker {
   smoothedBps: number;
@@ -47,7 +51,7 @@ export function computeModelBaselineBytesPerSec(
   }
 
   if (samples.length === 0) {
-    return DEFAULT_MODEL_BASELINE_BPS[targetModel];
+    return DEFAULT_MODEL_BASELINE_BPS[targetModel] ?? FALLBACK_CUSTOM_MODEL_BPS;
   }
 
   const avg = samples.reduce((sum, v) => sum + v, 0) / samples.length;
