@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, Check, Code2, RotateCcw, Save, Trash2 } from 'lucide-react';
 import type {
   BotSettings,
@@ -92,14 +92,25 @@ export function SubtitleStyleStudioView({
     [settings?.customStylePresets],
   );
 
-  useEffect(() => {
-    setDraft(savedStyle);
-  }, [savedStyle]);
+  const hydratedRef = useRef(false);
+  const isDirtyRef = useRef(false);
 
   const isDirty = useMemo(
     () => JSON.stringify(draft) !== JSON.stringify(savedStyle),
     [draft, savedStyle],
   );
+
+  useEffect(() => {
+    isDirtyRef.current = isDirty;
+  }, [isDirty]);
+
+  useEffect(() => {
+    if (!settings) return;
+    if (!hydratedRef.current || !isDirtyRef.current) {
+      hydratedRef.current = true;
+      setDraft(savedStyle);
+    }
+  }, [settings, savedStyle]);
 
   const patchDraft = (partial: Partial<SubtitleStyle>, keepPreset = false) => {
     setDraft((prev) => ({
@@ -159,7 +170,9 @@ export function SubtitleStyleStudioView({
     if (saving || !isDirty) return;
     setSaving(true);
     try {
-      await api.updateSettings(authToken, { defaultSubtitleStyle: draft });
+      const res = await api.updateSettings(authToken, { defaultSubtitleStyle: draft });
+      setDraft(sanitizeSubtitleStyle(res.settings.defaultSubtitleStyle, DEFAULT_SUBTITLE_STYLE));
+      isDirtyRef.current = false;
       onToast('success', 'Saved default subtitle design for new jobs and Telegram chats.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to save subtitle style');

@@ -118,7 +118,8 @@ function isLikelyHallucination(text: string): boolean {
 }
 
 function collapseDegenerateRepetitions(text: string): string {
-  let out = text
+  const bounded = text.length > 2000 ? text.slice(0, 2000) : text;
+  let out = bounded
     // Collapse extreme character elongation (e.g. "Mmmmmmmm" -> "M")
     .replace(/([\p{L}\p{N}])\1{5,}/gu, '$1')
     // Collapse 3+ consecutive repeats of the same 1-5 word phrase, with optional trailing punctuation

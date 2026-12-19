@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
+  <rect width="96" height="96" rx="22" fill="#0F172A"/>
+  <!-- Nest back -->
+  <ellipse cx="48" cy="67" rx="30" ry="9" fill="#334155"/>
+  <ellipse cx="48" cy="66.5" rx="24" ry="6.5" fill="#1E293B"/>
+  <!-- Crest tuft -->
+  <path d="M44 26C44.5 21 48 19 49.5 21C50.5 22.3 49.5 25 48.5 26.5" fill="#2563EB"/>
+  <path d="M49 26.5C51 22.5 54 22.5 54.5 24.5C54.8 25.8 53 27.5 51.5 28" fill="#3B82F6"/>
+  <!-- Body & belly -->
+  <ellipse cx="48" cy="51" rx="20.5" ry="21.5" fill="#3B82F6"/>
+  <ellipse cx="48" cy="58.5" rx="13.5" ry="11.5" fill="#E2E8F0"/>
+  <!-- Headphone band -->
+  <path d="M27.5 45C27.5 31.2 36.7 23.5 48 23.5C59.3 23.5 68.5 31.2 68.5 45" stroke="#F1F5F9" stroke-width="4.6" stroke-linecap="round"/>
+  <!-- Wings -->
+  <path d="M29 53C24.5 55.5 24 61 28.5 63.5C32 65.5 34.5 62.5 34.5 59.5C34.5 56 32 52.5 29 53Z" fill="#2563EB"/>
+  <path d="M67 53C71.5 55.5 72 61 67.5 63.5C64 65.5 61.5 62.5 61.5 59.5C61.5 56 64 52.5 67 53Z" fill="#2563EB"/>
+  <!-- Eyes -->
+  <circle cx="40.5" cy="43.5" r="4.4" fill="#FFFFFF"/>
+  <circle cx="55.5" cy="43.5" r="4.4" fill="#FFFFFF"/>
+  <circle cx="40.5" cy="43.5" r="2.4" fill="#0F172A"/>
+  <circle cx="55.5" cy="43.5" r="2.4" fill="#0F172A"/>
+  <circle cx="41.8" cy="42.1" r="0.95" fill="#FFFFFF"/>
+  <circle cx="56.8" cy="42.1" r="0.95" fill="#FFFFFF"/>
+  <!-- Beak -->
+  <path d="M44.2 48.2C44.2 47 45.6 46.2 48 46.2C50.4 46.2 51.8 47 51.8 48.2C51.8 49.8 49.4 52.8 48 52.8C46.6 52.8 44.2 49.8 44.2 48.2Z" fill="#F59E0B"/>
+  <!-- Earcups -->
+  <rect x="21.5" y="39.5" width="9" height="14.5" rx="4.2" fill="#F1F5F9"/>
+  <rect x="23.4" y="42.5" width="3.2" height="8.5" rx="1.6" fill="#60A5FA"/>
+  <rect x="65.5" y="39.5" width="9" height="14.5" rx="4.2" fill="#F1F5F9"/>
+  <rect x="69.4" y="42.5" width="3.2" height="8.5" rx="1.6" fill="#60A5FA"/>
+  <!-- Nest front -->
+  <path d="M17.5 66C19 77 31 84.5 48 84.5C65 84.5 77 77 78.5 66C70 71 59.5 73 48 73C36.5 73 26 71 17.5 66Z" fill="#475569"/>
+  <path d="M24 72.5C32 76.5 40 77.5 52 76.8" stroke="#94A3B8" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M42 79.2C52 80.2 63 78.2 71.5 73.2" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>
+  <path d="M17.5 66C26 71 36.5 73 48 73C59.5 73 70 71 78.5 66" stroke="#94A3B8" stroke-width="2.2" stroke-linecap="round"/>
+</svg>

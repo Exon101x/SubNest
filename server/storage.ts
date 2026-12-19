@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -68,6 +69,36 @@ export const DEFAULT_SETTINGS: BotSettings = {
   watchFolderEnabled: false,
 };
 
+function isLocalOrPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  // Single-label Docker/Compose service hostname (no dots, no colons)
+  if (!host.includes('.') && !host.includes(':')) {
+    return /^[a-z0-9][a-z0-9-]{0,62}$/.test(host);
+  }
+  if (host.includes(':')) {
+    const mappedV4 = parseIpv4MappedIpv6(host);
+    if (mappedV4) return isPrivateOrSpecialIpv4(mappedV4);
+    if (/^f[cd][0-9a-f]{0,2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
+      return true;
+    }
+    return false;
+  }
+  if (isIpv4Literal(host)) {
+    return isPrivateOrSpecialIpv4(host);
+  }
+  return false;
+}
+
 export function normalizeTelegramApiBaseUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -91,6 +122,22 @@ export function normalizeTelegramApiBaseUrl(raw: unknown): string {
   if (/\/bot\d+:/i.test(cleanPath)) {
     throw new Error('Enter only the Bot API base URL (without /bot<token>)');
   }
+  const origin = parsed.origin.toLowerCase();
+  const isOfficial = origin === 'https://api.telegram.org';
+  const envRaw = (process.env.TELEGRAM_API_BASE_URL ?? '').trim();
+  let matchesEnv = false;
+  if (envRaw) {
+    try {
+      matchesEnv = new URL(envRaw).origin.toLowerCase() === origin;
+    } catch {
+      matchesEnv = false;
+    }
+  }
+  if (!isOfficial && !matchesEnv && !isLocalOrPrivateHost(parsed.hostname)) {
+    throw new Error(
+      'Custom Bot API URL must point to localhost, a private LAN/Docker host, or match TELEGRAM_API_BASE_URL',
+    );
+  }
   return `${parsed.origin}${cleanPath}`;
 }
 
@@ -99,40 +146,75 @@ export function sanitizeInitialPrompt(raw: unknown): string {
   return raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);
 }
 
-function isBlockedWebhookHost(hostname: string): boolean {
+function isIpv4Literal(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  return m.slice(1).every((part) => Number(part) >= 0 && Number(part) <= 255);
+}
+
+function isPrivateOrSpecialIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv4MappedIpv6(host: string): string | null {
+  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(host);
+  if (dotted && isIpv4Literal(dotted[1])) {
+    return dotted[1];
+  }
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
+export function isBlockedWebhookHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
   if (
     host === 'localhost' ||
     host === '::1' ||
+    host === '::' ||
     host === '0.0.0.0' ||
     host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
     host.endsWith('.local') ||
     host.endsWith('.localhost') ||
     host.endsWith('.internal')
   ) {
     return true;
   }
-  // IPv6 loopback / unique local / link-local
+  // IPv6 loopback, unspecified, unique local (fc00::/7), link-local (fe80::/10), IPv4-mapped
   if (host.includes(':')) {
-    if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:') || host === '::') {
+    const mappedV4 = parseIpv4MappedIpv6(host);
+    if (mappedV4) {
+      return isPrivateOrSpecialIpv4(mappedV4);
+    }
+    if (
+      /^f[cd][0-9a-f]{0,2}:/i.test(host) ||
+      /^fe[89ab][0-9a-f]:/i.test(host) ||
+      host.startsWith('0:0:0:0:0:ffff:')
+    ) {
       return true;
     }
-    const v4Mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-    if (v4Mapped) {
-      return isBlockedWebhookHost(v4Mapped[1]);
-    }
+    return false;
   }
-  // IPv4 loopback, private, link-local, CGNAT, broadcast
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
+  if (isIpv4Literal(host)) {
+    return isPrivateOrSpecialIpv4(host);
   }
   return false;
 }
@@ -157,6 +239,29 @@ export function normalizeWebhookUrl(raw: unknown): string {
     throw new Error('Webhook URL cannot target loopback, private, or link-local addresses');
   }
   return parsed.toString();
+}
+
+export async function assertWebhookTargetIsPublic(urlString: string): Promise<string> {
+  const safeUrl = normalizeWebhookUrl(urlString);
+  const parsed = new URL(safeUrl);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!isIpv4Literal(host) && !host.includes(':')) {
+    let records: Array<{ address: string }>;
+    try {
+      records = await dns.lookup(host, { all: true, verbatim: true });
+    } catch {
+      throw new Error('Webhook hostname could not be resolved');
+    }
+    if (records.length === 0) {
+      throw new Error('Webhook hostname did not resolve to an IP address');
+    }
+    for (const rec of records) {
+      if (isBlockedWebhookHost(rec.address)) {
+        throw new Error('Webhook URL resolves to a blocked private or internal address');
+      }
+    }
+  }
+  return safeUrl;
 }
 
 export function assertPathInside(baseDir: string, targetPath: string): string {
@@ -639,13 +744,21 @@ export async function safeRemoveJobOutputs(jobId: string): Promise<void> {
   }
 }
 
+const MAX_PASSCODE_LENGTH = 256;
+
 export function hashPasscode(passcode: string): string {
+  if (passcode.length > MAX_PASSCODE_LENGTH) {
+    throw new Error(`Passcode must be ${MAX_PASSCODE_LENGTH} characters or fewer`);
+  }
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(passcode, salt, 64).toString('hex');
   return `${salt}:${derived}`;
 }
 
 export function verifyPasscodeHash(passcode: string, storedHash: string): boolean {
+  if (passcode.length > MAX_PASSCODE_LENGTH) {
+    return false;
+  }
   try {
     const parts = storedHash.split(':');
     if (parts.length !== 2) return false;

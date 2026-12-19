@@ -1,3 +1,5 @@
+import { PipMascot } from './PipMascot.tsx';
+
 interface AppFooterProps {
   variant?: 'workspace' | 'centered';
 }
@@ -46,9 +48,10 @@ export function AppFooter({ variant = 'workspace' }: AppFooterProps) {
   if (variant === 'centered') {
     return (
       <footer className="mt-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
-        <span className="whitespace-nowrap">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <PipMascot mood="idle" size="xs" className="h-5 w-5" />
           <span className="font-semibold text-[#334155] dark:text-[#CBD5E1]">SubNest</span>
-          <span className="mx-1.5 text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+          <span className="mx-1 text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
             ·
           </span>
           Dev by <span className="font-medium text-[#0F172A] dark:text-[#F8FAFC]">Exon101x</span>
@@ -84,7 +87,8 @@ export function AppFooter({ variant = 'workspace' }: AppFooterProps) {
     <footer className="border-t border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-5 md:px-6 lg:px-8 dark:border-[#1E293B] dark:bg-[#0F172A]">
       <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-[#64748B] 2xl:max-w-[1440px] dark:text-[#94A3B8]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="font-display font-semibold text-[#0F172A] whitespace-nowrap dark:text-[#F8FAFC]">
+          <span className="inline-flex items-center gap-1.5 font-display font-semibold text-[#0F172A] whitespace-nowrap dark:text-[#F8FAFC]">
+            <PipMascot mood="idle" size="xs" className="h-5 w-5" />
             SubNest
           </span>
           <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">

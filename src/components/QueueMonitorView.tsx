@@ -44,6 +44,7 @@ interface QueueMonitorViewProps {
   botStatus: BotStatus | null;
   diagnostics: SystemDiagnostics | null;
   authToken: string | null;
+  reducedMotion?: boolean;
   onOpenUpload: () => void;
   onInspectJob: (id: string) => void;
   onGoToSetup: () => void;
@@ -56,6 +57,7 @@ export function QueueMonitorView({
   botStatus,
   diagnostics,
   authToken,
+  reducedMotion = false,
   onOpenUpload,
   onInspectJob,
   onGoToSetup,
@@ -214,10 +216,21 @@ export function QueueMonitorView({
         aria-label="Operational summary"
         className="grid grid-cols-2 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] sm:grid-cols-4 dark:border-[#1E293B] dark:bg-[#0F172A]"
       >
-        <div className="border-b border-r border-[#E2E8F0] px-4 py-3.5 sm:border-b-0 sm:px-5 sm:py-4 dark:border-[#1E293B]">
-          <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Active Workers</p>
+        <div className="sn-stagger-0 sn-card-hover border-b border-r border-[#E2E8F0] px-4 py-3.5 sm:border-b-0 sm:px-5 sm:py-4 dark:border-[#1E293B]">
+          <p className="flex items-center gap-1.5 text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
+            <span>Active Workers</span>
+            {activeJobs.length > 0 && (
+              <span
+                className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current text-[#2563EB] dark:text-[#60A5FA]"
+                aria-hidden="true"
+              />
+            )}
+          </p>
           <p className="mt-1 font-mono text-lg font-semibold text-[#0F172A] tabular-nums sm:mt-1.5 sm:text-xl dark:text-[#F8FAFC]">
-            {activeJobs.length} / {maxWorkers}
+            <span key={activeJobs.length} className="sn-number-pop">
+              {activeJobs.length}
+            </span>{' '}
+            / {maxWorkers}
           </p>
           <p className="mt-1 truncate text-[11px] text-[#64748B] sm:text-xs dark:text-[#94A3B8]">
             {settings?.queuePaused
@@ -228,30 +241,43 @@ export function QueueMonitorView({
           </p>
         </div>
 
-        <div className="border-b border-[#E2E8F0] px-4 py-3.5 sm:border-b-0 sm:border-r sm:px-5 sm:py-4 dark:border-[#1E293B]">
-          <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Pending Queue</p>
+        <div className="sn-stagger-1 sn-card-hover border-b border-[#E2E8F0] px-4 py-3.5 sm:border-b-0 sm:border-r sm:px-5 sm:py-4 dark:border-[#1E293B]">
+          <p className="flex items-center gap-1.5 text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
+            <span>Pending Queue</span>
+            {queuedJobs.length > 0 && (
+              <span
+                className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current text-[#D97706] dark:text-[#FBBF24]"
+                aria-hidden="true"
+              />
+            )}
+          </p>
           <p className="mt-1 font-mono text-lg font-semibold text-[#0F172A] tabular-nums sm:mt-1.5 sm:text-xl dark:text-[#F8FAFC]">
-            {queuedJobs.length} / {maxQueueDepth}
+            <span key={queuedJobs.length} className="sn-number-pop">
+              {queuedJobs.length}
+            </span>{' '}
+            / {maxQueueDepth}
           </p>
           <p className="mt-1 truncate text-[11px] text-[#64748B] sm:text-xs dark:text-[#94A3B8]">
             Fair cap ({settings?.maxQueuedPerChat ?? 5}/chat)
           </p>
         </div>
 
-        <div className="border-r border-[#E2E8F0] px-4 py-3.5 sm:px-5 sm:py-4 dark:border-[#1E293B]">
+        <div className="sn-stagger-2 sn-card-hover border-r border-[#E2E8F0] px-4 py-3.5 sm:px-5 sm:py-4 dark:border-[#1E293B]">
           <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Completed Jobs</p>
           <p className="mt-1 font-mono text-lg font-semibold text-[#0F172A] tabular-nums sm:mt-1.5 sm:text-xl dark:text-[#F8FAFC]">
-            {completedCount}
+            <span key={completedCount} className="sn-number-pop">
+              {completedCount}
+            </span>
           </p>
           <p className="mt-1 truncate text-[11px] text-[#64748B] sm:text-xs dark:text-[#94A3B8]">
             {cachedModels}/{totalModels} models cached
           </p>
         </div>
 
-        <div className="px-4 py-3.5 sm:px-5 sm:py-4">
+        <div className="sn-stagger-3 sn-card-hover px-4 py-3.5 sm:px-5 sm:py-4">
           <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Telegram Bot</p>
           <p
-            className={`mt-1 text-lg font-semibold sm:mt-1.5 sm:text-xl ${
+            className={`mt-1 flex items-center gap-2 text-lg font-semibold sm:mt-1.5 sm:text-xl ${
               botStatus?.running
                 ? 'text-[#16A34A] dark:text-[#4ADE80]'
                 : botStatus?.tokenConfigured
@@ -259,11 +285,19 @@ export function QueueMonitorView({
                   : 'text-[#475569] dark:text-[#CBD5E1]'
             }`}
           >
-            {botStatus?.running
-              ? 'Polling'
-              : botStatus?.tokenConfigured
-                ? 'Stopped'
-                : 'Local Mode'}
+            {botStatus?.running && (
+              <span
+                className="sn-live-ping inline-block h-2 w-2 rounded-full bg-current"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              {botStatus?.running
+                ? 'Polling'
+                : botStatus?.tokenConfigured
+                  ? 'Stopped'
+                  : 'Local Mode'}
+            </span>
           </p>
           <p className="mt-1 truncate text-[11px] text-[#64748B] sm:text-xs dark:text-[#94A3B8]">
             {botStatus?.username
@@ -295,7 +329,7 @@ export function QueueMonitorView({
             <button
               type="button"
               onClick={onGoToSetup}
-              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] sm:min-h-0 sm:flex-initial dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+              className="sn-btn-press inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] sm:min-h-0 sm:flex-initial dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
             >
               <Settings2 className="h-3.5 w-3.5" />
               Bot Setup
@@ -303,7 +337,7 @@ export function QueueMonitorView({
             <button
               type="button"
               onClick={onOpenUpload}
-              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] sm:min-h-0 sm:flex-initial dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+              className="sn-btn-press inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1E293B] sm:min-h-0 sm:flex-initial dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
               <Upload className="h-3.5 w-3.5" />
               Upload Media
@@ -330,7 +364,7 @@ export function QueueMonitorView({
                   type="button"
                   onClick={handleTogglePause}
                   disabled={queueBusy}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] sm:min-h-0 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+                  className="sn-btn-press inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1E293B] sm:min-h-0 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
                 >
                   <Play className="h-3.5 w-3.5" />
                   Resume Pool
@@ -339,7 +373,7 @@ export function QueueMonitorView({
                 <button
                   type="button"
                   onClick={onOpenUpload}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
+                  className="sn-btn-press inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                 >
                   <Upload className="h-3.5 w-3.5 text-[#475569] dark:text-[#94A3B8]" />
                   Enqueue Media
@@ -499,7 +533,7 @@ export function QueueMonitorView({
           </div>
         </section>
 
-        <JobStatusDonut jobs={jobs} />
+        <JobStatusDonut jobs={jobs} reducedMotion={reducedMotion} />
       </div>
 
       {/* Queue Management Section (Stacked Cards on Mobile, Dense Table on Tablet & Desktop) */}
@@ -517,7 +551,7 @@ export function QueueMonitorView({
             type="button"
             onClick={handleTogglePause}
             disabled={queueBusy || !settings}
-            className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
+            className="sn-btn-press inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
           >
             {settings?.queuePaused ? (
               <>
@@ -811,10 +845,10 @@ export function QueueMonitorView({
             </h2>
           </div>
           <div className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
-            {recentCompleted.map((job) => (
+            {recentCompleted.map((job, idx) => (
               <div
                 key={job.id}
-                className="flex flex-col justify-between gap-2.5 px-4 py-3 transition-colors hover:bg-[#F8FAFC] sm:flex-row sm:items-center sm:gap-3 sm:px-5 dark:hover:bg-[#1E293B]/40"
+                className={`${idx < 8 ? `sn-stagger-${idx} ` : ''}flex flex-col justify-between gap-2.5 px-4 py-3 transition-all duration-150 hover:bg-[#F8FAFC] sm:flex-row sm:items-center sm:gap-3 sm:px-5 dark:hover:bg-[#1E293B]/40`}
               >
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
@@ -839,7 +873,7 @@ export function QueueMonitorView({
                 <button
                   type="button"
                   onClick={() => onInspectJob(job.id)}
-                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
+                  className="sn-btn-press inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9] sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                 >
                   <Eye className="h-3.5 w-3.5 text-[#475569] dark:text-[#94A3B8]" />
                   Inspect Subtitles

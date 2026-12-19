@@ -7,6 +7,7 @@ import {
   type SubtitleFormat,
   type SubtitleStyle,
   type WhisperModelId,
+  type WhisperModelStatus,
   type WhisperTask,
 } from '../shared/types.ts';
 import {
@@ -18,6 +19,7 @@ import {
 import { getAllModelDefinitions } from '../shared/whisperModels.ts';
 import { api } from '../lib/api.ts';
 import { formatBytes, formatDuration } from '../lib/formatters.ts';
+import { getModelStatusDisplay } from '../lib/modelStatus.ts';
 import { AudioEqualizer } from './AudioEqualizer.tsx';
 
 interface UploadMediaDrawerProps {
@@ -25,6 +27,7 @@ interface UploadMediaDrawerProps {
   onClose: () => void;
   authToken: string | null;
   settings: BotSettings | null;
+  models?: WhisperModelStatus[];
   onUploaded: (fileName: string) => void;
   onError: (message: string) => void;
 }
@@ -36,6 +39,7 @@ export function UploadMediaDrawer({
   onClose,
   authToken,
   settings,
+  models,
   onUploaded,
   onError,
 }: UploadMediaDrawerProps) {
@@ -71,20 +75,29 @@ export function UploadMediaDrawer({
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
   const companionVideoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const wasOpenRef = useRef(false);
+  const didHydrateOnOpenRef = useRef(false);
 
   useEffect(() => {
-    const justOpened = open && !wasOpenRef.current;
-    wasOpenRef.current = open;
-    if (justOpened && settings) {
+    if (!open) {
+      didHydrateOnOpenRef.current = false;
+      return;
+    }
+    if (!settings) return;
+    if (!didHydrateOnOpenRef.current) {
+      didHydrateOnOpenRef.current = true;
       setModel(settings.defaultModel);
       setLanguage(settings.defaultLanguage);
       setTask(settings.defaultTask ?? 'transcribe');
-      setFormats(settings.defaultFormats.length > 0 ? settings.defaultFormats : ['srt', 'vtt', 'ass', 'txt']);
+      setFormats(
+        settings.defaultFormats.length > 0 ? settings.defaultFormats : ['srt', 'vtt', 'ass', 'txt'],
+      );
       setStyleChoice('default');
       setEnhanceSpeech(settings.defaultEnhanceSpeech ?? true);
       setInitialPrompt(settings.initialPrompt ?? '');
+      return;
     }
+    const validIds = new Set(getAllModelDefinitions(settings.customModels).map((m) => m.id));
+    setModel((cur) => (validIds.has(cur) ? cur : settings.defaultModel));
   }, [open, settings]);
 
   useEffect(() => {
@@ -586,28 +599,46 @@ export function UploadMediaDrawer({
                   >
                     {(() => {
                       const allModels = getAllModelDefinitions(settings?.customModels);
+                      const statusById = new Map((models ?? []).map((s) => [s.id, s]));
                       const standard = allModels.filter((m) => m.tier === 'standard');
                       const highScale = allModels.filter((m) => m.tier !== 'standard');
                       return (
                         <>
                           <optgroup label="Standard (Fast & Balanced)">
-                            {standard.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.shortLabel} (~{m.approxSizeMb} MB)
-                              </option>
-                            ))}
+                            {standard.map((m) => {
+                              const disp = getModelStatusDisplay(statusById.get(m.id));
+                              return (
+                                <option key={m.id} value={m.id}>
+                                  {m.shortLabel} (~{m.approxSizeMb} MB{disp.compactSuffix})
+                                </option>
+                              );
+                            })}
                           </optgroup>
                           <optgroup label="High-Scale & Custom ONNX">
-                            {highScale.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM)
-                              </option>
-                            ))}
+                            {highScale.map((m) => {
+                              const disp = getModelStatusDisplay(statusById.get(m.id));
+                              return (
+                                <option key={m.id} value={m.id}>
+                                  {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM{disp.compactSuffix})
+                                </option>
+                              );
+                            })}
                           </optgroup>
                         </>
                       );
                     })()}
                   </select>
+                  {(() => {
+                    const st = models?.find((m) => m.id === model);
+                    if (!st) return null;
+                    const disp = getModelStatusDisplay(st);
+                    return (
+                      <p className={`mt-1 flex items-center gap-1.5 text-[11px] font-medium ${disp.textClass}`}>
+                        <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${disp.dotClass}`} />
+                        <span>{disp.label}</span>
+                      </p>
+                    );
+                  })()}
                 </div>
 
                 <div>

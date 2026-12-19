@@ -51,6 +51,7 @@ import {
 } from './mediaProcessor.ts';
 import {
   assertPathInside,
+  assertWebhookTargetIsPublic,
   cleanupJobTempFiles,
   cleanupStaleTempFiles,
   flushPersistedStateSync,
@@ -91,6 +92,7 @@ import {
   getModelStatuses,
   getWhisperModelDefinition,
   isRegisteredWhisperModel,
+  setModelStatusListener,
   syncCustomWhisperModels,
   transcribePcmFile,
 } from './whisperEngine.ts';
@@ -112,6 +114,9 @@ export class JobManager {
   private telemetryTimer: ReturnType<typeof setInterval> | null = null;
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
   private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private modelBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastModelBroadcastAt = 0;
+  private mutatingJobIds = new Set<string>();
   private watchScanning = false;
   private shuttingDown = false;
 
@@ -139,6 +144,9 @@ export class JobManager {
     if (!isRegisteredWhisperModel(this.state.settings.defaultModel)) {
       this.state.settings.defaultModel = 'whisper-tiny';
     }
+    setModelStatusListener(() => {
+      this.scheduleModelDiagnosticsBroadcast();
+    });
     this.recoveredOnBoot = loaded.recoveredCount;
     this.lastSample = this.resourceMonitor.sample();
 
@@ -334,6 +342,11 @@ export class JobManager {
       clearTimeout(this.retryWakeTimer);
       this.retryWakeTimer = null;
     }
+    if (this.modelBroadcastTimer) {
+      clearTimeout(this.modelBroadcastTimer);
+      this.modelBroadcastTimer = null;
+    }
+    setModelStatusListener(null);
 
     this.telegramBot.stop();
 
@@ -401,6 +414,27 @@ export class JobManager {
       } catch {
         // Ignore individual listener errors
       }
+    }
+  }
+
+  private scheduleModelDiagnosticsBroadcast(): void {
+    if (this.shuttingDown || this.listeners.size === 0) return;
+    const now = Date.now();
+    const minIntervalMs = 200;
+    const elapsed = now - this.lastModelBroadcastAt;
+    if (elapsed >= minIntervalMs && !this.modelBroadcastTimer) {
+      this.lastModelBroadcastAt = now;
+      this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+      return;
+    }
+    if (!this.modelBroadcastTimer) {
+      this.modelBroadcastTimer = setTimeout(() => {
+        this.modelBroadcastTimer = null;
+        if (this.shuttingDown || this.listeners.size === 0) return;
+        this.lastModelBroadcastAt = Date.now();
+        this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+      }, Math.max(40, minIntervalMs - elapsed));
+      this.modelBroadcastTimer.unref();
     }
   }
 
@@ -635,9 +669,14 @@ export class JobManager {
   public getChatPreferences(chatId: string): ChatPreferences {
     const existing = this.state.chatPreferences[chatId];
     if (existing) {
+      const validFormats = Array.isArray(existing.formats)
+        ? existing.formats.filter((f): f is SubtitleFormat => VALID_FORMATS.includes(f))
+        : [];
       return {
-        formats: [...existing.formats],
-        model: existing.model,
+        formats: validFormats.length > 0 ? validFormats : [...this.state.settings.defaultFormats],
+        model: isRegisteredWhisperModel(existing.model)
+          ? existing.model
+          : this.state.settings.defaultModel,
         language: existing.language,
         task: existing.task === 'translate' ? 'translate' : 'transcribe',
         subtitleStyle: sanitizeSubtitleStyle(
@@ -666,13 +705,23 @@ export class JobManager {
   }
 
   public updateSettings(partial: Partial<BotSettings>): BotSettings {
+    syncCustomWhisperModels(this.state.settings.customModels ?? []);
     const next: BotSettings = { ...this.state.settings };
+    const prevDefaultModel = next.defaultModel;
 
     if (typeof partial.botEnabled === 'boolean') {
       next.botEnabled = partial.botEnabled;
     }
-    if (typeof partial.defaultModel === 'string' && isRegisteredWhisperModel(partial.defaultModel)) {
-      next.defaultModel = partial.defaultModel;
+    if (partial.defaultModel !== undefined) {
+      const requestedModel = typeof partial.defaultModel === 'string' ? partial.defaultModel.trim() : '';
+      if (!requestedModel || !isRegisteredWhisperModel(requestedModel)) {
+        throw new Error(
+          `Whisper model "${String(partial.defaultModel)}" is not registered or unavailable.`,
+        );
+      }
+      next.defaultModel = requestedModel;
+    } else if (!isRegisteredWhisperModel(next.defaultModel)) {
+      next.defaultModel = 'whisper-tiny';
     }
     if (typeof partial.defaultLanguage === 'string' && partial.defaultLanguage.trim()) {
       next.defaultLanguage = partial.defaultLanguage.trim().slice(0, 12);
@@ -778,6 +827,7 @@ export class JobManager {
     }
 
     const botApiChanged = next.telegramApiBaseUrl !== prevBotApiBase;
+    const modelChanged = next.defaultModel !== prevDefaultModel;
     this.state.settings = next;
     if (!prevWatchEnabled && next.watchFolderEnabled) {
       void this.scanWatchFolder();
@@ -788,10 +838,14 @@ export class JobManager {
     this.broadcast({ type: 'settings:updated', payload: next });
     this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
     this.broadcast({ type: 'bot:status', payload: this.telegramBot.getStatus() });
+    const nextModelDef = getWhisperModelDefinition(next.defaultModel);
+    const modelChangeNote = modelChanged
+      ? ` · default model: ${nextModelDef?.shortLabel ?? next.defaultModel}`
+      : '';
     this.addLog(
       'info',
       'system',
-      `Updated engine settings (${next.maxConcurrentJobs} slots · ${next.maxRetries} retries · queue cap ${next.maxQueueDepth}${botApiChanged ? ` · Bot API: ${next.telegramApiBaseUrl ? 'Local (2 GB)' : 'Official (20 MB)'}` : ''}).`,
+      `Updated engine settings (${next.maxConcurrentJobs} slots · ${next.maxRetries} retries · queue cap ${next.maxQueueDepth}${modelChangeNote}${botApiChanged ? ` · Bot API: ${next.telegramApiBaseUrl ? 'Local (2 GB)' : 'Official (20 MB)'}` : ''}).`,
     );
 
     if (botApiChanged && this.telegramBot.getStatus().running) {
@@ -872,6 +926,7 @@ export class JobManager {
     ok: boolean;
     settings?: BotSettings;
     diagnostics?: SystemDiagnostics;
+    reassignedJobs?: number;
     error?: string;
   } {
     const existing = this.state.settings.customModels ?? [];
@@ -882,7 +937,7 @@ export class JobManager {
 
     const nextCustom = existing.filter((m) => m.id !== id);
     const nextDefault =
-      this.state.settings.defaultModel === id ? 'whisper-base' : this.state.settings.defaultModel;
+      this.state.settings.defaultModel === id ? 'whisper-tiny' : this.state.settings.defaultModel;
 
     this.state.settings = {
       ...this.state.settings,
@@ -900,35 +955,56 @@ export class JobManager {
     }
 
     syncCustomWhisperModels(nextCustom);
+
+    let reassignedJobs = 0;
+    const fallbackDef = getWhisperModelDefinition(nextDefault);
+    for (const job of this.state.jobs) {
+      if (job.status === 'queued' && job.model === id) {
+        job.model = nextDefault;
+        job.stageDetail = `Model removed — reassigned to ${fallbackDef?.shortLabel ?? nextDefault}`;
+        reassignedJobs += 1;
+        this.broadcast({ type: 'job:updated', payload: this.stripSegments(job) });
+      }
+    }
+
     savePersistedState(this.state);
 
     const diagnostics = this.getDiagnostics();
     this.broadcast({ type: 'settings:updated', payload: this.state.settings });
     this.broadcast({ type: 'diagnostics:updated', payload: diagnostics });
-    this.addLog('info', 'whisper', `Removed custom Whisper model "${target.label}" (${target.repoId}).`);
+    this.addLog(
+      'info',
+      'whisper',
+      `Removed custom Whisper model "${target.label}" (${target.repoId})${reassignedJobs > 0 ? ` · reassigned ${reassignedJobs} queued job${reassignedJobs === 1 ? '' : 's'} to ${fallbackDef?.shortLabel ?? nextDefault}` : ''}.`,
+    );
 
-    return { ok: true, settings: this.state.settings, diagnostics };
+    return { ok: true, settings: this.state.settings, diagnostics, reassignedJobs };
   }
 
   public async preloadModel(modelId: WhisperModelId): Promise<SystemDiagnostics> {
+    syncCustomWhisperModels(this.state.settings.customModels ?? []);
     if (!isRegisteredWhisperModel(modelId)) {
       throw new Error(`Whisper model "${modelId}" is not registered.`);
     }
-    this.addLog('info', 'whisper', `Preloading local model ${modelId}...`);
-    let lastEmit = 0;
-    await ensureWhisperModel(modelId, (pct, detail) => {
-      const now = Date.now();
-      if (pct === 100 || now - lastEmit > 600) {
-        lastEmit = now;
-        this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+    const def = getWhisperModelDefinition(modelId);
+    const label = def?.shortLabel ?? modelId;
+    this.addLog('info', 'whisper', `Preloading local model ${label} (${modelId})...`);
+    try {
+      await ensureWhisperModel(modelId, (pct, detail) => {
         if (pct === 100) {
           this.addLog('info', 'whisper', detail);
         }
-      }
-    });
-    const diag = this.getDiagnostics();
-    this.broadcast({ type: 'diagnostics:updated', payload: diag });
-    return diag;
+      });
+      const diag = this.getDiagnostics();
+      this.broadcast({ type: 'diagnostics:updated', payload: diag });
+      return diag;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Failed to preload ${label}`;
+      this.addLog('error', 'whisper', `Preload failed for ${label}: ${msg}`);
+      throw err;
+    } finally {
+      this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+    }
   }
 
   private getSenderKey(job: Pick<JobRecord, 'source' | 'chatId' | 'senderName'>): string {
@@ -1027,6 +1103,17 @@ export class JobManager {
       this.state.settings.defaultSubtitleStyle,
     );
 
+    syncCustomWhisperModels(this.state.settings.customModels ?? []);
+    if (params.model !== undefined && params.model !== '') {
+      if (typeof params.model !== 'string' || !isRegisteredWhisperModel(params.model)) {
+        throw new Error(`Whisper model "${String(params.model)}" is not registered.`);
+      }
+    }
+    const resolvedModel =
+      params.model && isRegisteredWhisperModel(params.model)
+        ? params.model
+        : this.state.settings.defaultModel;
+
     const job: JobRecord = {
       id,
       source: params.source,
@@ -1039,10 +1126,7 @@ export class JobManager {
       durationSec: params.durationSec ?? null,
       videoWidth: null,
       videoHeight: null,
-      model:
-        params.model && isRegisteredWhisperModel(params.model)
-          ? params.model
-          : this.state.settings.defaultModel,
+      model: resolvedModel,
       language: params.language ?? this.state.settings.defaultLanguage,
       requestedFormats,
       subtitleStyle: resolvedStyle,
@@ -1273,8 +1357,18 @@ export class JobManager {
       };
     }
 
-    if (overrides?.model && isRegisteredWhisperModel(overrides.model)) {
-      job.model = overrides.model;
+    syncCustomWhisperModels(this.state.settings.customModels ?? []);
+    if (overrides?.model !== undefined) {
+      const requestedModel = typeof overrides.model === 'string' ? overrides.model.trim() : '';
+      if (!requestedModel || !isRegisteredWhisperModel(requestedModel)) {
+        return {
+          job: null,
+          error: `Invalid or unregistered Whisper model "${String(overrides.model)}".`,
+        };
+      }
+      job.model = requestedModel;
+    } else if (!isRegisteredWhisperModel(job.model)) {
+      job.model = this.state.settings.defaultModel;
     }
     if (overrides?.language) {
       job.language = overrides.language;
@@ -1307,6 +1401,7 @@ export class JobManager {
     job.maxAttempts = this.state.settings.maxRetries + 1;
     job.nextRetryAt = null;
     job.lastRetryReason = null;
+    job.detectedLanguage = null;
     job.stageDetail = 'Re-queued for local Whisper processing';
     job.errorMessage = null;
     job.startedAt = null;
@@ -1315,7 +1410,13 @@ export class JobManager {
 
     savePersistedState(this.state);
     this.broadcast({ type: 'job:updated', payload: this.stripSegments(job) });
-    this.addLog('info', 'worker', `Re-queued ${job.fileName} with ${job.model}.`, job.id);
+    const retryModelDef = getWhisperModelDefinition(job.model);
+    this.addLog(
+      'info',
+      'worker',
+      `Re-queued ${job.fileName} with ${retryModelDef?.shortLabel ?? job.model} (${job.task ?? 'transcribe'}).`,
+      job.id,
+    );
     this.dispatchAvailableSlots();
     return { job: this.stripSegments(job) };
   }
@@ -1334,6 +1435,11 @@ export class JobManager {
     if (job.status !== 'completed') {
       return { job: null, error: 'Only completed jobs can be restyled.' };
     }
+    if (this.mutatingJobIds.has(id)) {
+      return { job: null, error: 'Another restyle or cue edit is already in progress for this job.' };
+    }
+    this.mutatingJobIds.add(id);
+    try {
 
     const sourcePath = this.state.sourcePaths[id];
     if (reburnMp4) {
@@ -1388,7 +1494,7 @@ export class JobManager {
     const jsonText = formatJson(segments, {
       fileName: job.fileName,
       model: job.model,
-      language: job.language,
+      language: job.detectedLanguage && job.language === 'auto' ? job.detectedLanguage : job.language,
       durationSec: job.durationSec,
       subtitleStyle: nextStyle,
     });
@@ -1455,6 +1561,9 @@ export class JobManager {
     );
 
     return { job: { ...job, segments } };
+    } finally {
+      this.mutatingJobIds.delete(id);
+    }
   }
 
   public async updateJobSegments(
@@ -1469,6 +1578,9 @@ export class JobManager {
     }
     if (job.status !== 'completed') {
       return { job: null, error: 'Only completed jobs can be edited.' };
+    }
+    if (this.mutatingJobIds.has(id)) {
+      return { job: null, error: 'Another restyle or cue edit is already in progress for this job.' };
     }
     if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
       return { job: null, error: 'At least one subtitle cue is required.' };
@@ -1528,6 +1640,8 @@ export class JobManager {
       job.subtitleStyle,
       this.state.settings.defaultSubtitleStyle,
     );
+    this.mutatingJobIds.add(id);
+    try {
     const outDir = getJobOutputDir(job.id);
     await fsp.mkdir(outDir, { recursive: true });
     await saveJobSegments(job.id, sanitized);
@@ -1567,7 +1681,7 @@ export class JobManager {
       formatJson(sanitized, {
         fileName: job.fileName,
         model: job.model,
-        language: job.language,
+        language: job.detectedLanguage && job.language === 'auto' ? job.detectedLanguage : job.language,
         durationSec: job.durationSec,
         subtitleStyle: activeStyle,
       }),
@@ -1616,6 +1730,9 @@ export class JobManager {
     );
 
     return { job: { ...job, segments: sanitized } };
+    } finally {
+      this.mutatingJobIds.delete(id);
+    }
   }
 
   public async deleteJob(id: string): Promise<boolean> {
@@ -1757,7 +1874,7 @@ export class JobManager {
 
     let safeUrl: string;
     try {
-      safeUrl = normalizeWebhookUrl(rawUrl);
+      safeUrl = await assertWebhookTargetIsPublic(rawUrl);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Invalid webhook URL' };
     }
@@ -1790,7 +1907,14 @@ export class JobManager {
         signal: controller.signal,
         redirect: 'manual',
       });
-      if (!res.ok && !(res.status >= 300 && res.status < 400)) {
+      if (res.status >= 300 && res.status < 400) {
+        return {
+          ok: false,
+          status: res.status,
+          error: `Webhook endpoint returned a redirect (HTTP ${res.status}), which is not followed for security`,
+        };
+      }
+      if (!res.ok) {
         return { ok: false, status: res.status, error: `Webhook returned HTTP ${res.status}` };
       }
       return { ok: true, status: res.status };
@@ -2402,15 +2526,21 @@ export class JobManager {
       job.subtitleStyle = jobStyle;
 
       // STAGE 2: Bounded Streaming Local Whisper ONNX Inference with Window Checkpointing
+      syncCustomWhisperModels(this.state.settings.customModels ?? []);
+      if (!isRegisteredWhisperModel(job.model)) {
+        throw new Error(
+          `Whisper model "${job.model}" is no longer registered. Select a valid model and retry.`,
+        );
+      }
       const modelDef = getWhisperModelDefinition(job.model);
+      const modelLabel = modelDef?.shortLabel ?? job.model;
       updateProgress(
         'loading_model',
         21,
-        `Waiting for local Whisper ONNX engine${modelDef && modelDef.minRamGb >= 2.5 ? ' (high-scale)' : ''}...`,
+        `Waiting for local ${modelLabel} engine${modelDef && modelDef.minRamGb >= 2.5 ? ' (high-scale)' : ''}...`,
       );
       const { segments, durationSec, detectedLanguage } = await this.whisperGate.run(async () => {
-        updateProgress('loading_model', 24, `Initializing local ${job.model} ONNX weights...`, true);
-        let lastDiagBroadcast = 0;
+        updateProgress('loading_model', 24, `Initializing ${modelLabel} ONNX weights...`, true);
 
         try {
           return await transcribePcmFile(pcmResult.pcmPath, pcmResult.sampleCount, {
@@ -2426,11 +2556,6 @@ export class JobManager {
             onModelProgress: (pct, detail) => {
               const mapped = pct !== null ? 24 + Math.round((pct / 100) * 12) : 26;
               updateProgress('loading_model', mapped, detail);
-              const now = Date.now();
-              if (pct === 100 || now - lastDiagBroadcast > 800) {
-                lastDiagBroadcast = now;
-                this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
-              }
             },
             onTranscribeProgress: (pct, detail) => {
               const mapped = 36 + Math.round((pct / 100) * 44);
@@ -2440,6 +2565,7 @@ export class JobManager {
         } finally {
           // Immediately free potentially large temporary PCM disk buffer after Whisper finishes
           await safeRemoveFile(pcmTempPath, TMP_DIR);
+          this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
         }
       }, signal, job.priority);
 

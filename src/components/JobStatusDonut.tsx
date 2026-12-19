@@ -5,6 +5,7 @@ import { isActiveJobStatus } from '../lib/formatters.ts';
 
 interface JobStatusDonutProps {
   jobs: JobRecord[];
+  reducedMotion?: boolean;
 }
 
 interface StatusSlice {
@@ -14,7 +15,7 @@ interface StatusSlice {
   color: string;
 }
 
-export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
+export function JobStatusDonut({ jobs, reducedMotion = false }: JobStatusDonutProps) {
   const { slices, nonZeroSlices, total } = useMemo(() => {
     let processing = 0;
     let queued = 0;
@@ -74,7 +75,7 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
       </div>
 
       <div className="flex flex-1 flex-col justify-center gap-4 px-5 py-4 sm:flex-row sm:items-center lg:flex-col xl:flex-row">
-        <div className="relative mx-auto h-36 w-36 shrink-0">
+        <div className="sn-donut-enter relative mx-auto h-36 w-36 shrink-0">
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
               <Pie
@@ -87,7 +88,9 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
                 outerRadius={62}
                 paddingAngle={total > 1 && nonZeroSlices.length > 1 ? 2 : 0}
                 stroke="none"
-                isAnimationActive={false}
+                isAnimationActive={!reducedMotion}
+                animationDuration={620}
+                animationEasing="ease-out"
               >
                 {chartData.map((entry) => (
                   <Cell key={entry.key} fill={entry.color} />
@@ -119,7 +122,10 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
           </ResponsiveContainer>
 
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="font-mono text-xl font-semibold leading-none text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
+            <span
+              key={total}
+              className="sn-number-pop font-mono text-xl font-semibold leading-none text-[#0F172A] tabular-nums dark:text-[#F8FAFC]"
+            >
               {total}
             </span>
             <span className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
@@ -129,23 +135,26 @@ export function JobStatusDonut({ jobs }: JobStatusDonutProps) {
         </div>
 
         <div className="min-w-0 flex-1 space-y-2">
-          {slices.map((slice) => {
+          {slices.map((slice, idx) => {
             const pct = total > 0 ? Math.round((slice.value / total) * 100) : 0;
             return (
               <div
                 key={slice.key}
-                className="flex items-center justify-between gap-3 text-xs"
+                className={`sn-stagger-${Math.min(idx, 7)} flex items-center justify-between gap-3 rounded px-1.5 py-0.5 text-xs transition-transform duration-150 hover:translate-x-0.5`}
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span
-                    className="h-2 w-2 shrink-0 rounded-[2px]"
-                    style={{ backgroundColor: slice.color }}
+                    className={`${slice.key === 'processing' && slice.value > 0 ? 'sn-live-ping ' : ''}h-2 w-2 shrink-0 rounded-full`}
+                    style={{ backgroundColor: slice.color, color: slice.color }}
                     aria-hidden="true"
                   />
                   <span className="truncate text-[#334155] dark:text-[#CBD5E1]">{slice.label}</span>
                 </div>
                 <div className="flex items-baseline gap-2 font-mono tabular-nums">
-                  <span className="font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                  <span
+                    key={`${slice.key}-${slice.value}`}
+                    className="sn-number-pop font-medium text-[#0F172A] dark:text-[#F8FAFC]"
+                  >
                     {slice.value}
                   </span>
                   <span className="w-8 text-right text-[11px] text-[#64748B] dark:text-[#94A3B8]">

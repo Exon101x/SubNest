@@ -166,7 +166,7 @@ export function ActivityLogView({ logs, authToken, onInspectJob, onToast }: Acti
         </div>
       ) : (
         <div className="divide-y divide-[#E2E8F0] font-mono text-xs dark:divide-[#1E293B]">
-          {filtered.map((entry) => {
+          {filtered.map((entry, idx) => {
             const levelColor =
               entry.level === 'error'
                 ? 'text-[#DC2626] dark:text-[#F87171]'
@@ -180,7 +180,7 @@ export function ActivityLogView({ logs, authToken, onInspectJob, onToast }: Acti
             return (
               <div
                 key={entry.id}
-                className="flex flex-col gap-1 px-4 py-2.5 transition-colors hover:bg-[#F8FAFC] sm:grid sm:grid-cols-[80px_76px_1fr] sm:items-baseline sm:gap-3 sm:px-5 dark:hover:bg-[#1E293B]/40"
+                className={`${idx < 10 ? 'sn-row-enter ' : ''}flex flex-col gap-1 px-4 py-2.5 transition-colors hover:bg-[#F8FAFC] sm:grid sm:grid-cols-[80px_76px_1fr] sm:items-baseline sm:gap-3 sm:px-5 dark:hover:bg-[#1E293B]/40`}
               >
                 <div className="flex items-center gap-2 sm:contents">
                   <span className="text-[11px] text-[#64748B] tabular-nums sm:text-xs dark:text-[#94A3B8]">

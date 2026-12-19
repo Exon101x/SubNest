@@ -6,7 +6,9 @@ import { env, pipeline, Tensor } from '@huggingface/transformers';
 import type {
   SubtitleSegment,
   WhisperModelId,
+  WhisperModelRuntimeState,
   WhisperModelStatus,
+  WhisperQuantization,
   WhisperTask,
 } from '../src/shared/types.ts';
 import {
@@ -15,6 +17,7 @@ import {
   type CustomWhisperModelConfig,
   type WhisperModelDefinition,
 } from '../src/shared/whisperModels.ts';
+import { assertPathInside } from './storage.ts';
 import { normalizeSegments } from './subtitleFormatters.ts';
 
 const CACHE_DIR = process.env.SUBNEST_CACHE_DIR?.trim()
@@ -79,17 +82,40 @@ interface ModelRuntimeState {
   instance: AsrPipeline | null;
   loadingPromise: Promise<AsrPipeline> | null;
   loading: boolean;
+  phase: 'idle' | 'downloading' | 'loading';
+  statusDetail: string | null;
+  effectiveDtype: WhisperQuantization | null;
+  lastLoadedAt: string | null;
   inUseCount: number;
   pendingAcquirers: number;
   lastUsedAt: number;
   downloadProgress: number | null;
   lastError: string | null;
+  removed: boolean;
+  waiters: Array<(progress: number | null, detail: string) => void>;
 }
 
 const modelRegistry = new Map<string, WhisperModelDefinition>();
 const runtimeState = new Map<string, ModelRuntimeState>();
 const DISK_CACHE_TTL_MS = 10_000;
-const diskCacheStatus = new Map<string, { cached: boolean; checkedAt: number }>();
+const diskCacheStatus = new Map<
+  string,
+  { cached: boolean; diskSizeMb: number | null; checkedAt: number }
+>();
+let modelStatusListener: (() => void) | null = null;
+
+export function setModelStatusListener(listener: (() => void) | null): void {
+  modelStatusListener = listener;
+}
+
+function emitModelStatusChange(): void {
+  if (!modelStatusListener) return;
+  try {
+    modelStatusListener();
+  } catch {
+    // Ignore listener errors
+  }
+}
 
 function invalidateDiskCache(repoId?: string): void {
   if (repoId) {
@@ -106,11 +132,17 @@ function ensureRuntimeEntry(id: string): ModelRuntimeState {
       instance: null,
       loadingPromise: null,
       loading: false,
+      phase: 'idle',
+      statusDetail: null,
+      effectiveDtype: null,
+      lastLoadedAt: null,
       inUseCount: 0,
       pendingAcquirers: 0,
       lastUsedAt: 0,
       downloadProgress: null,
       lastError: null,
+      removed: false,
+      waiters: [],
     };
     runtimeState.set(id, st);
   }
@@ -135,17 +167,26 @@ async function disposePipelineSafely(instance: AsrPipeline | null): Promise<void
 
 export function syncCustomWhisperModels(customModels: ReadonlyArray<CustomWhisperModelConfig>): void {
   const customIds = new Set(customModels.map((m) => m.id));
+  let changed = false;
 
   // Remove deleted custom models from registry and release in-memory handles
   for (const [id, def] of Array.from(modelRegistry.entries())) {
     if (!def.builtIn && !customIds.has(id)) {
       const st = runtimeState.get(id);
-      if (st?.instance && st.inUseCount === 0 && st.pendingAcquirers === 0) {
-        void disposePipelineSafely(st.instance);
+      if (st) {
+        st.removed = true;
+        if (st.instance && st.inUseCount === 0 && st.pendingAcquirers === 0) {
+          const inst = st.instance;
+          st.instance = null;
+          void disposePipelineSafely(inst);
+        }
       }
       invalidateDiskCache(def.repoId);
       modelRegistry.delete(id);
-      runtimeState.delete(id);
+      if (!st || (st.inUseCount === 0 && st.pendingAcquirers === 0 && !st.loadingPromise)) {
+        runtimeState.delete(id);
+      }
+      changed = true;
     }
   }
 
@@ -155,16 +196,30 @@ export function syncCustomWhisperModels(customModels: ReadonlyArray<CustomWhispe
     const prev = modelRegistry.get(def.id);
     modelRegistry.set(def.id, def);
     const st = ensureRuntimeEntry(def.id);
-    if (prev && (prev.repoId !== def.repoId || prev.dtype !== def.dtype)) {
+    st.removed = false;
+    if (!prev) {
+      changed = true;
+    } else if (prev.repoId !== def.repoId || prev.dtype !== def.dtype) {
+      changed = true;
       if (st.instance && st.inUseCount === 0 && st.pendingAcquirers === 0) {
-        void disposePipelineSafely(st.instance);
+        const inst = st.instance;
+        st.instance = null;
+        void disposePipelineSafely(inst);
+      } else {
+        st.instance = null;
       }
       invalidateDiskCache(prev.repoId);
       invalidateDiskCache(def.repoId);
-      st.instance = null;
       st.downloadProgress = null;
+      st.effectiveDtype = null;
+      st.lastLoadedAt = null;
+      st.statusDetail = null;
       st.lastError = null;
     }
+  }
+
+  if (changed) {
+    emitModelStatusChange();
   }
 }
 
@@ -198,22 +253,55 @@ export async function evictIdleWhisperModels(excludeModelId?: string): Promise<s
   for (const { id, st } of candidates) {
     const inst = st.instance;
     st.instance = null;
+    st.effectiveDtype = null;
     st.downloadProgress = null;
+    st.statusDetail = null;
     await disposePipelineSafely(inst);
     evicted.push(id);
+  }
+  if (evicted.length > 0) {
+    emitModelStatusChange();
   }
   return evicted;
 }
 
-function isModelCachedOnDisk(repoId: string): boolean {
+function getDirectorySizeBytes(dirPath: string): number {
+  let total = 0;
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        total += getDirectorySizeBytes(fullPath);
+      } else if (entry.isFile()) {
+        try {
+          total += fs.statSync(fullPath).size;
+        } catch {
+          // Ignore transient cache files
+        }
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return total;
+}
+
+function inspectDiskCache(repoId: string): { cached: boolean; diskSizeMb: number | null } {
   const now = Date.now();
   const cachedEntry = diskCacheStatus.get(repoId);
   if (cachedEntry && now - cachedEntry.checkedAt < DISK_CACHE_TTL_MS) {
-    return cachedEntry.cached;
+    return { cached: cachedEntry.cached, diskSizeMb: cachedEntry.diskSizeMb };
   }
 
-  const modelDir = path.join(CACHE_DIR, ...repoId.split('/'));
+  let modelDir: string;
+  try {
+    modelDir = assertPathInside(CACHE_DIR, path.join(CACHE_DIR, ...repoId.split('/')));
+  } catch {
+    return { cached: false, diskSizeMb: null };
+  }
   let cached = false;
+  let diskSizeMb: number | null = null;
   try {
     if (fs.existsSync(modelDir)) {
       const hasNonEmpty = (filePath: string) => {
@@ -239,18 +327,37 @@ function isModelCachedOnDisk(repoId: string): boolean {
         const entries = fs.readdirSync(modelDir);
         cached = entries.some((f) => f.endsWith('.onnx') && hasNonEmpty(path.join(modelDir, f)));
       }
+      if (cached) {
+        const bytes = getDirectorySizeBytes(modelDir);
+        diskSizeMb = bytes > 0 ? Math.max(1, Math.round(bytes / (1024 * 1024))) : null;
+      }
     }
   } catch {
     cached = false;
+    diskSizeMb = null;
   }
 
-  diskCacheStatus.set(repoId, { cached, checkedAt: now });
-  return cached;
+  diskCacheStatus.set(repoId, { cached, diskSizeMb, checkedAt: now });
+  return { cached, diskSizeMb };
+}
+
+function resolveModelRuntimeStatus(
+  st: ModelRuntimeState,
+  cached: boolean,
+): WhisperModelRuntimeState {
+  if (st.inUseCount > 0) return 'in_use';
+  if (st.loading) return st.phase === 'downloading' ? 'downloading' : 'loading';
+  if (st.instance !== null) return 'loaded';
+  if (st.lastError) return 'error';
+  if (cached) return 'cached';
+  return 'not_downloaded';
 }
 
 export function getModelStatuses(): WhisperModelStatus[] {
   return Array.from(modelRegistry.values()).map((def) => {
     const st = ensureRuntimeEntry(def.id);
+    const disk = inspectDiskCache(def.repoId);
+    const cached = st.instance !== null || disk.cached;
     return {
       id: def.id,
       label: def.label,
@@ -262,8 +369,16 @@ export function getModelStatuses(): WhisperModelStatus[] {
       tier: def.tier,
       dtype: def.dtype,
       builtIn: def.builtIn,
-      cached: st.instance !== null || isModelCachedOnDisk(def.repoId),
+      cached,
+      loaded: st.instance !== null,
+      inUse: st.inUseCount > 0,
+      inUseCount: st.inUseCount,
       loading: st.loading,
+      status: resolveModelRuntimeStatus(st, cached),
+      statusDetail: st.statusDetail,
+      effectiveDtype: st.effectiveDtype,
+      diskSizeMb: disk.diskSizeMb,
+      lastLoadedAt: st.lastLoadedAt,
       downloadProgress: st.downloadProgress,
       lastError: st.lastError,
     };
@@ -292,68 +407,143 @@ export async function ensureWhisperModel(
 
   if (st.instance) {
     st.lastUsedAt = Date.now();
+    st.lastError = null;
+    onStatusUpdate?.(100, `${def.shortLabel} already loaded in local memory`);
     return st.instance;
   }
 
   if (st.loadingPromise) {
+    if (onStatusUpdate) {
+      st.waiters.push(onStatusUpdate);
+      onStatusUpdate(
+        st.downloadProgress,
+        st.statusDetail ?? `Loading ${def.shortLabel}...`,
+      );
+    }
     return st.loadingPromise;
   }
 
-  // Proactively evict idle models before loading a heavy model or when memory headroom is tight
-  const freeRamGb = os.freemem() / (1024 * 1024 * 1024);
-  const loadedRamGb = estimateLoadedModelsRamGb();
-  if (
-    def.minRamGb >= 1.5 ||
-    loadedRamGb + def.minRamGb > 2.2 ||
-    freeRamGb < def.minRamGb * 1.6
-  ) {
-    const evicted = await evictIdleWhisperModels(modelId);
-    if (evicted.length > 0) {
-      onStatusUpdate?.(0, `Freed RAM from idle model${evicted.length > 1 ? 's' : ''} before loading ${def.shortLabel}`);
+  const notifyAll = (progress: number | null, detail: string) => {
+    st.statusDetail = detail;
+    if (onStatusUpdate) {
+      try {
+        onStatusUpdate(progress, detail);
+      } catch {
+        // Ignore progress callback error
+      }
     }
-  }
+    for (const waiter of st.waiters) {
+      try {
+        waiter(progress, detail);
+      } catch {
+        // Ignore waiter callback error
+      }
+    }
+    emitModelStatusChange();
+  };
 
+  const preCached = inspectDiskCache(def.repoId).cached;
+  // Set loading state synchronously before any await so concurrent requests share this load cleanly
   st.loading = true;
+  st.phase = preCached ? 'loading' : 'downloading';
   st.lastError = null;
-  st.downloadProgress = 0;
+  st.downloadProgress = preCached ? null : 0;
+  st.statusDetail = preCached
+    ? `Initializing ${def.shortLabel} from local cache...`
+    : `Preparing ${def.shortLabel} download...`;
+  emitModelStatusChange();
 
   const fileProgress = new Map<string, number>();
 
-  const makeProgressCallback = () => (info: {
+  const makeProgressCallback = (activeDtype: WhisperQuantization) => (info: {
     status?: string;
     file?: string;
     progress?: number;
   }) => {
+    const fileLabel = info.file ? path.basename(info.file) : null;
     if (info.file && typeof info.progress === 'number') {
       fileProgress.set(info.file, info.progress);
       const values = Array.from(fileProgress.values());
       const avg = Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+      st.phase = 'downloading';
       st.downloadProgress = Math.min(99, Math.max(0, avg));
-      onStatusUpdate?.(
+      notifyAll(
         st.downloadProgress,
-        `Loading ${def.shortLabel} (${st.downloadProgress}%)`,
+        fileLabel
+          ? `Downloading ${fileLabel} (${st.downloadProgress}%)`
+          : `Downloading ${def.shortLabel} (${st.downloadProgress}%)`,
+      );
+    } else if (info.status === 'initiate' || info.status === 'download') {
+      if (!preCached) {
+        st.phase = 'downloading';
+      }
+      notifyAll(
+        st.downloadProgress,
+        fileLabel
+          ? `Fetching ${fileLabel}...`
+          : `Preparing ${def.shortLabel} (${activeDtype})...`,
+      );
+    } else if (info.status === 'done') {
+      if (info.file) {
+        fileProgress.set(info.file, 100);
+      }
+      const allDone =
+        fileProgress.size > 0 && Array.from(fileProgress.values()).every((p) => p >= 99);
+      if (allDone || preCached) {
+        st.phase = 'loading';
+      }
+      notifyAll(
+        st.downloadProgress,
+        fileLabel
+          ? allDone || preCached
+            ? `Verified ${fileLabel} — initializing ONNX...`
+            : `Downloaded ${fileLabel}...`
+          : `Initializing ${def.shortLabel} ONNX runtime...`,
       );
     } else if (info.status === 'ready') {
       st.downloadProgress = 100;
-      onStatusUpdate?.(100, `${def.shortLabel} ready locally`);
+      st.phase = 'loading';
+      notifyAll(100, `${def.shortLabel} (${activeDtype}) ready locally`);
     }
   };
 
   const loadPromise = (async () => {
     try {
+      // Proactively evict idle models before loading a heavy model or when memory headroom is tight
+      const freeRamGb = os.freemem() / (1024 * 1024 * 1024);
+      const loadedRamGb = estimateLoadedModelsRamGb();
+      if (
+        def.minRamGb >= 1.5 ||
+        loadedRamGb + def.minRamGb > 2.2 ||
+        freeRamGb < def.minRamGb * 1.6
+      ) {
+        const evicted = await evictIdleWhisperModels(modelId);
+        if (evicted.length > 0) {
+          notifyAll(
+            st.downloadProgress,
+            `Freed RAM from ${evicted.length} idle model${evicted.length > 1 ? 's' : ''} before loading ${def.shortLabel}`,
+          );
+        }
+      }
+
       let asr: unknown;
+      let effectiveDtype: WhisperQuantization = def.dtype;
       try {
         asr = await pipeline('automatic-speech-recognition', def.repoId, {
           dtype: def.dtype,
-          progress_callback: makeProgressCallback(),
+          progress_callback: makeProgressCallback(def.dtype),
         });
       } catch (primaryErr) {
         // Fallback to q8 if a custom/turbo repo does not publish the requested q4/fp32 graph
         if (def.dtype !== 'q8') {
+          effectiveDtype = 'q8';
           fileProgress.clear();
+          st.phase = 'downloading';
+          st.downloadProgress = 0;
+          notifyAll(0, `Retrying ${def.shortLabel} with q8 weights...`);
           asr = await pipeline('automatic-speech-recognition', def.repoId, {
             dtype: 'q8',
-            progress_callback: makeProgressCallback(),
+            progress_callback: makeProgressCallback('q8'),
           });
         } else {
           throw primaryErr;
@@ -361,22 +551,40 @@ export async function ensureWhisperModel(
       }
 
       const typedAsr = asr as AsrPipeline;
+      // If custom model was removed while loading, dispose immediately instead of keeping an orphan
+      if (st.removed || !modelRegistry.has(modelId)) {
+        await disposePipelineSafely(typedAsr);
+        throw new Error(`Whisper model "${def.shortLabel}" was removed while loading.`);
+      }
+
       st.instance = typedAsr;
+      st.effectiveDtype = effectiveDtype;
       st.lastUsedAt = Date.now();
+      st.lastLoadedAt = new Date().toISOString();
       st.loading = false;
+      st.phase = 'idle';
       st.downloadProgress = 100;
-      diskCacheStatus.set(def.repoId, { cached: true, checkedAt: Date.now() });
-      onStatusUpdate?.(100, `${def.shortLabel} loaded in local memory`);
+      st.statusDetail = `Loaded in RAM (${effectiveDtype.toUpperCase()})`;
+      invalidateDiskCache(def.repoId);
+      inspectDiskCache(def.repoId);
+      notifyAll(100, `${def.shortLabel} loaded in local memory (${effectiveDtype.toUpperCase()})`);
       return typedAsr;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load Whisper model';
       st.loading = false;
+      st.phase = 'idle';
       st.downloadProgress = null;
+      st.statusDetail = null;
       st.lastError = msg;
       invalidateDiskCache(def.repoId);
+      emitModelStatusChange();
       throw err;
     } finally {
       st.loadingPromise = null;
+      st.waiters = [];
+      if (st.removed && st.inUseCount === 0 && st.pendingAcquirers === 0) {
+        runtimeState.delete(modelId);
+      }
     }
   })();
 
@@ -391,7 +599,11 @@ export async function ensureWhisperModel(
 export async function acquireWhisperModel(
   modelId: WhisperModelId,
   onStatusUpdate?: (progress: number | null, detail: string) => void,
-): Promise<{ transcriber: AsrPipeline; release: () => void }> {
+): Promise<{
+  transcriber: AsrPipeline;
+  effectiveDtype: WhisperQuantization | null;
+  release: () => void;
+}> {
   if (!modelRegistry.has(modelId)) {
     throw new Error(`Whisper model "${modelId}" is not registered.`);
   }
@@ -404,9 +616,12 @@ export async function acquireWhisperModel(
     }
     st.inUseCount += 1;
     st.lastUsedAt = Date.now();
+    st.statusDetail = `Transcribing (${st.inUseCount} active)`;
+    emitModelStatusChange();
     let released = false;
     return {
       transcriber,
+      effectiveDtype: st.effectiveDtype,
       release: () => {
         if (released) return;
         released = true;
@@ -414,6 +629,20 @@ export async function acquireWhisperModel(
         if (cur) {
           cur.inUseCount = Math.max(0, cur.inUseCount - 1);
           cur.lastUsedAt = Date.now();
+          if (cur.inUseCount === 0) {
+            cur.statusDetail = cur.instance
+              ? `Loaded in RAM (${(cur.effectiveDtype ?? 'q8').toUpperCase()})`
+              : null;
+          } else {
+            cur.statusDetail = `Transcribing (${cur.inUseCount} active)`;
+          }
+          if (cur.removed && cur.inUseCount === 0 && cur.pendingAcquirers === 0 && cur.instance) {
+            const orphan = cur.instance;
+            cur.instance = null;
+            void disposePipelineSafely(orphan);
+            runtimeState.delete(modelId);
+          }
+          emitModelStatusChange();
         }
       },
     };
@@ -782,11 +1011,15 @@ async function detectWhisperLanguage(
     return null;
   }
 
+  let inputFeatures: { dispose?: () => void } | undefined;
+  let decoderInputIds: Tensor | undefined;
   try {
     const trimmed =
       sampleSlice.length > 16_000 * 15 ? sampleSlice.subarray(0, 16_000 * 15) : sampleSlice;
-    const { input_features } = await transcriber.processor(trimmed);
-    const decoderInputIds = new Tensor('int64', BigInt64Array.from([BigInt(startTokenId)]), [1, 1]);
+    const processed = await transcriber.processor(trimmed);
+    const input_features = processed.input_features;
+    inputFeatures = input_features as { dispose?: () => void } | undefined;
+    decoderInputIds = new Tensor('int64', BigInt64Array.from([BigInt(startTokenId)]), [1, 1]);
     const out = await transcriber.model.forward({
       input_features,
       decoder_input_ids: decoderInputIds,
@@ -807,6 +1040,17 @@ async function detectWhisperLanguage(
     return bestLang;
   } catch {
     return null;
+  } finally {
+    try {
+      inputFeatures?.dispose?.();
+    } catch {
+      // Ignore tensor dispose errors
+    }
+    try {
+      (decoderInputIds as { dispose?: () => void } | undefined)?.dispose?.();
+    } catch {
+      // Ignore tensor dispose errors
+    }
   }
 }
 
@@ -936,19 +1180,38 @@ async function inferWindowResilient(
     const tokenizer = transcriber.tokenizer!;
     const model = transcriber.model!;
     const { input_features } = await processor(slice);
+    const decoderInputTensor = new Tensor(
+      'int64',
+      BigInt64Array.from(initIds.map((id) => BigInt(id))),
+      [1, initIds.length],
+    );
     const feCfg = processor.feature_extractor?.config;
     const chunkLen = feCfg?.chunk_length ?? 30;
     const maxSrc = model.config?.max_source_positions ?? 1500;
     const timePrecision = chunkLen / maxSrc;
 
-    const generated = await model.generate!({
-      inputs: input_features,
-      decoder_input_ids: initIds,
-      return_timestamps: true,
-      no_repeat_ngram_size: 4,
-      repetition_penalty: 1.05,
-    });
-    const fullTokens = generated[0].tolist().map(Number);
+    let fullTokens: number[];
+    try {
+      const generated = await model.generate!({
+        inputs: input_features,
+        decoder_input_ids: decoderInputTensor,
+        return_timestamps: true,
+        no_repeat_ngram_size: 4,
+        repetition_penalty: 1.05,
+      });
+      fullTokens = generated[0].tolist().map(Number);
+    } finally {
+      try {
+        (input_features as { dispose?: () => void } | undefined)?.dispose?.();
+      } catch {
+        // Ignore tensor dispose errors
+      }
+      try {
+        (decoderInputTensor as { dispose?: () => void } | undefined)?.dispose?.();
+      } catch {
+        // Ignore tensor dispose errors
+      }
+    }
     // Strip the prompt + init prefix so prompt words never leak into subtitle cues
     const generatedOnly = fullTokens.slice(initIds.length);
     const [fullText, optional] = tokenizer._decode_asr!(

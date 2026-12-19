@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   DownloadCloud,
@@ -32,6 +32,7 @@ import {
 } from '../shared/whisperModels.ts';
 import { api } from '../lib/api.ts';
 import { formatBytes, formatClockTime } from '../lib/formatters.ts';
+import { getModelStatusDisplay } from '../lib/modelStatus.ts';
 import { TelegramBotPreview } from './TelegramBotPreview.tsx';
 
 interface BotSetupViewProps {
@@ -98,7 +99,8 @@ export function BotSetupView({
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [cleaningUp, setCleaningUp] = useState(false);
   const [togglingBot, setTogglingBot] = useState(false);
-  const [preloadingModel, setPreloadingModel] = useState<WhisperModelId | null>(null);
+  const [preloadingModels, setPreloadingModels] = useState<Set<string>>(() => new Set());
+  const [switchingDefaultId, setSwitchingDefaultId] = useState<string | null>(null);
   const [removingModelId, setRemovingModelId] = useState<string | null>(null);
 
   const [addModelOpen, setAddModelOpen] = useState(false);
@@ -124,6 +126,13 @@ export function BotSetupView({
     () => allModels.filter((m) => m.tier !== 'standard'),
     [allModels],
   );
+  const modelStatusById = useMemo(
+    () => new Map((diagnostics?.models ?? []).map((m) => [m.id, m])),
+    [diagnostics?.models],
+  );
+
+  const hydratedRef = useRef(false);
+  const isDirtyRef = useRef(false);
 
   const syncFromSettings = (s: BotSettings) => {
     setDefaultModel(s.defaultModel);
@@ -151,7 +160,13 @@ export function BotSetupView({
 
   useEffect(() => {
     if (!settings) return;
-    syncFromSettings(settings);
+    if (!hydratedRef.current || !isDirtyRef.current) {
+      hydratedRef.current = true;
+      syncFromSettings(settings);
+      return;
+    }
+    const validIds = new Set(getAllModelDefinitions(settings.customModels).map((m) => m.id));
+    setDefaultModel((cur) => (validIds.has(cur) ? cur : settings.defaultModel));
   }, [settings]);
 
   const isDirty = useMemo(() => {
@@ -211,6 +226,10 @@ export function BotSetupView({
     watchFolderEnabled,
   ]);
 
+  useEffect(() => {
+    isDirtyRef.current = isDirty;
+  }, [isDirty]);
+
   const toggleFormat = (fmt: SubtitleFormat) => {
     setDefaultFormats((prev) => {
       if (prev.includes(fmt)) {
@@ -224,6 +243,24 @@ export function BotSetupView({
   const handleSetFormats = (nextFormats: SubtitleFormat[], label: string) => {
     setDefaultFormats(nextFormats);
     onToast('info', `Loaded "${label}" formats into draft. Click Save Settings to persist.`);
+  };
+
+  const handleSelectPreviewModel = (modelId: WhisperModelId) => {
+    setDefaultModel(modelId);
+    const match = allModels.find((m) => m.id === modelId);
+    onToast(
+      'info',
+      `Selected ${match?.shortLabel ?? modelId} in draft. Click Save Settings to persist.`,
+    );
+  };
+
+  const handleSelectPreviewLanguage = (langCode: string) => {
+    setDefaultLanguage(langCode);
+    const match = SUPPORTED_LANGUAGES.find((l) => l.code === langCode);
+    onToast(
+      'info',
+      `Selected ${match?.label ?? langCode} in draft. Click Save Settings to persist.`,
+    );
   };
 
   const handleUpdatePreviewStyle = (style: SubtitleStyle, feedback?: string) => {
@@ -246,6 +283,7 @@ export function BotSetupView({
   const handleResetDraft = () => {
     if (!settings) return;
     syncFromSettings(settings);
+    isDirtyRef.current = false;
     onToast('info', 'Reverted unsaved settings changes.');
   };
 
@@ -271,11 +309,18 @@ export function BotSetupView({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!allModels.some((m) => m.id === defaultModel)) {
+      onToast(
+        'error',
+        `Selected Whisper model "${defaultModel}" is not registered. Choose a valid model and try again.`,
+      );
+      return;
+    }
     setSaving(true);
     try {
       const allowedChatIds = parseChatIds(allowedChatsText);
 
-      await api.updateSettings(authToken, {
+      const res = await api.updateSettings(authToken, {
         defaultModel,
         defaultLanguage,
         defaultTask,
@@ -298,11 +343,47 @@ export function BotSetupView({
         webhookEvents,
         watchFolderEnabled,
       });
-      onToast('success', 'Saved bot, concurrency, and local Whisper settings.');
+      if (res.settings.defaultModel !== defaultModel) {
+        onToast(
+          'error',
+          `Server returned "${res.settings.defaultModel}" instead of "${defaultModel}".`,
+        );
+      }
+      syncFromSettings(res.settings);
+      isDirtyRef.current = false;
+      const savedModelDef = allModels.find((m) => m.id === res.settings.defaultModel);
+      onToast(
+        'success',
+        `Saved settings (default model: ${savedModelDef?.shortLabel ?? res.settings.defaultModel}).`,
+      );
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSetDefaultModel = async (modelId: WhisperModelId) => {
+    if (switchingDefaultId || !allModels.some((m) => m.id === modelId)) return;
+    setSwitchingDefaultId(modelId);
+    try {
+      const res = await api.updateSettings(authToken, { defaultModel: modelId });
+      if (res.settings.defaultModel !== modelId) {
+        onToast(
+          'error',
+          `Could not switch default model to "${modelId}" (server kept "${res.settings.defaultModel}").`,
+        );
+        return;
+      }
+      setDefaultModel(res.settings.defaultModel);
+      const modelLabel =
+        allModels.find((m) => m.id === res.settings.defaultModel)?.shortLabel ??
+        res.settings.defaultModel;
+      onToast('success', `Active default Whisper model switched to ${modelLabel}.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to switch default model');
+    } finally {
+      setSwitchingDefaultId(null);
     }
   };
 
@@ -355,14 +436,23 @@ export function BotSetupView({
   };
 
   const handlePreloadModel = async (modelId: WhisperModelId) => {
-    setPreloadingModel(modelId);
+    setPreloadingModels((prev) => {
+      const next = new Set(prev);
+      next.add(modelId);
+      return next;
+    });
+    const modelLabel = allModels.find((m) => m.id === modelId)?.shortLabel ?? modelId;
     try {
       await api.preloadModel(authToken, modelId);
-      onToast('success', `${modelId} weights cached locally and ready.`);
+      onToast('success', `${modelLabel} is loaded in RAM and ready.`);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : `Failed to preload ${modelId}`);
+      onToast('error', err instanceof Error ? err.message : `Failed to load ${modelLabel}`);
     } finally {
-      setPreloadingModel(null);
+      setPreloadingModels((prev) => {
+        const next = new Set(prev);
+        next.delete(modelId);
+        return next;
+      });
     }
   };
 
@@ -409,8 +499,12 @@ export function BotSetupView({
     if (removingModelId) return;
     setRemovingModelId(id);
     try {
-      await api.removeCustomModel(authToken, id);
-      onToast('info', `Removed custom model "${label}".`);
+      const res = await api.removeCustomModel(authToken, id);
+      const reassignedNote =
+        res.reassignedJobs && res.reassignedJobs > 0
+          ? ` Reassigned ${res.reassignedJobs} queued job${res.reassignedJobs === 1 ? '' : 's'} to ${res.settings.defaultModel}.`
+          : '';
+      onToast('info', `Removed custom model "${label}".${reassignedNote}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not remove custom model');
     } finally {
@@ -459,7 +553,7 @@ export function BotSetupView({
               type="button"
               onClick={handleToggleBot}
               disabled={!botStatus?.tokenConfigured || togglingBot}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`sn-btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
                 botStatus?.running
                   ? 'border border-[#FECACA] bg-[#FFFFFF] text-[#DC2626] hover:bg-[#FEF2F2] dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]'
                   : 'bg-[#0F172A] text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]'
@@ -494,8 +588,14 @@ export function BotSetupView({
               <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
                 Polling State
               </p>
-              <p className="mt-1 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                {botStatus?.running ? 'Active' : 'Stopped'}
+              <p className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                {botStatus?.running && (
+                  <span
+                    className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current text-[#16A34A] dark:text-[#4ADE80]"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{botStatus?.running ? 'Active' : 'Stopped'}</span>
               </p>
               <p
                 className={`mt-0.5 text-[10px] font-medium ${
@@ -594,8 +694,8 @@ export function BotSetupView({
           maxDurationMinutes={maxDurationMinutes}
           onToggleFormat={toggleFormat}
           onSetFormats={handleSetFormats}
-          onSelectModel={setDefaultModel}
-          onSelectLanguage={setDefaultLanguage}
+          onSelectModel={handleSelectPreviewModel}
+          onSelectLanguage={handleSelectPreviewLanguage}
           onUpdateStyle={handleUpdatePreviewStyle}
           onApplyPreset={handleApplyPreviewPreset}
         />
@@ -666,20 +766,49 @@ export function BotSetupView({
                 className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
               >
                 <optgroup label="Standard (Fast & Balanced)">
-                  {standardModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.shortLabel} (~{m.approxSizeMb} MB)
-                    </option>
-                  ))}
+                  {standardModels.map((m) => {
+                    const disp = getModelStatusDisplay(
+                      modelStatusById.get(m.id),
+                      preloadingModels.has(m.id),
+                    );
+                    return (
+                      <option key={m.id} value={m.id}>
+                        {m.shortLabel} (~{m.approxSizeMb} MB{disp.compactSuffix})
+                      </option>
+                    );
+                  })}
                 </optgroup>
                 <optgroup label="High-Scale & Custom ONNX">
-                  {highScaleModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM)
-                    </option>
-                  ))}
+                  {highScaleModels.map((m) => {
+                    const disp = getModelStatusDisplay(
+                      modelStatusById.get(m.id),
+                      preloadingModels.has(m.id),
+                    );
+                    return (
+                      <option key={m.id} value={m.id}>
+                        {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM{disp.compactSuffix})
+                      </option>
+                    );
+                  })}
                 </optgroup>
               </select>
+              {(() => {
+                const selectedStatus = modelStatusById.get(defaultModel);
+                const disp = getModelStatusDisplay(
+                  selectedStatus,
+                  preloadingModels.has(defaultModel),
+                );
+                const unsavedModel = Boolean(settings && defaultModel !== settings.defaultModel);
+                return (
+                  <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${disp.dotClass}`} />
+                    <span className={`font-medium ${disp.textClass}`}>{disp.label}</span>
+                    {unsavedModel && (
+                      <span className="text-[#D97706] dark:text-[#FBBF24]">· Save to apply</span>
+                    )}
+                  </p>
+                );
+              })()}
             </div>
 
             <div>
@@ -997,7 +1126,7 @@ export function BotSetupView({
                 }`}
               >
                 <span
-                  className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                  className={`sn-switch-knob block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs ${
                     defaultEnhanceSpeech ? 'translate-x-5.5' : 'translate-x-0.5'
                   }`}
                 />
@@ -1024,7 +1153,7 @@ export function BotSetupView({
                 }`}
               >
                 <span
-                  className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                  className={`sn-switch-knob block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs ${
                     autoDeleteSourceMedia ? 'translate-x-5.5' : 'translate-x-0.5'
                   }`}
                 />
@@ -1124,7 +1253,7 @@ export function BotSetupView({
                 }`}
               >
                 <span
-                  className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                  className={`sn-switch-knob block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs ${
                     watchFolderEnabled ? 'translate-x-5.5' : 'translate-x-0.5'
                   }`}
                 />
@@ -1150,7 +1279,7 @@ export function BotSetupView({
             <button
               type="button"
               onClick={() => setAddModelOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`sn-btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${
                 addModelOpen
                   ? 'border border-[#CBD5E1] bg-[#F8FAFC] text-[#334155] hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
                   : 'bg-[#0F172A] text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]'
@@ -1173,7 +1302,7 @@ export function BotSetupView({
           {addModelOpen && (
             <form
               onSubmit={handleAddCustomModel}
-              className="space-y-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-4 dark:border-[#1E293B] dark:bg-[#0B1120]"
+              className="sn-banner-in space-y-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-4 dark:border-[#1E293B] dark:bg-[#0B1120]"
             >
               <div>
                 <p className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
@@ -1310,19 +1439,79 @@ export function BotSetupView({
           )}
 
           <div className="flex-1 divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
-            {(diagnostics?.models ?? []).map((model) => {
-              const isWorking = model.loading || preloadingModel === model.id;
+            {(diagnostics?.models?.length ? diagnostics.models : allModels.map((def) => ({
+              ...def,
+              cached: false,
+              loaded: false,
+              inUse: false,
+              inUseCount: 0,
+              loading: false,
+              status: 'not_downloaded' as const,
+              statusDetail: null,
+              effectiveDtype: null,
+              diskSizeMb: null,
+              lastLoadedAt: null,
+              downloadProgress: null,
+              lastError: null,
+            }))).map((model) => {
+              const localPreloading = preloadingModels.has(model.id);
+              const hasLiveStatus = Boolean(diagnostics?.models?.length);
+              const disp = getModelStatusDisplay(
+                hasLiveStatus ? model : undefined,
+                localPreloading,
+              );
+              const isWorking = disp.isBusy;
               const isRemoving = removingModelId === model.id;
+              const isSwitching = switchingDefaultId === model.id;
+              const isSavedDefault = settings?.defaultModel === model.id;
+              const isDraftDefault = defaultModel === model.id && !isSavedDefault;
+
+              const progressButtonLabel = model.inUse
+                ? 'Active'
+                : isWorking
+                  ? disp.state === 'downloading'
+                    ? `Downloading ${model.downloadProgress ?? 0}%`
+                    : 'Loading...'
+                  : model.loaded
+                    ? 'Loaded'
+                    : model.cached
+                      ? 'Load in RAM'
+                      : 'Download & Load';
+
               return (
                 <div
                   key={model.id}
-                  className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
+                  className={`flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 transition-colors ${
+                    isSavedDefault
+                      ? 'bg-[#F8FAFC] dark:bg-[#0B1120]/70'
+                      : ''
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
                         {model.label}
                       </p>
+                      {isSavedDefault && (
+                        <>
+                          <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#16A34A] dark:text-[#4ADE80]">
+                            Default
+                          </span>
+                        </>
+                      )}
+                      {isDraftDefault && (
+                        <>
+                          <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[11px] font-medium text-[#D97706] dark:text-[#FBBF24]">
+                            Selected (unsaved)
+                          </span>
+                        </>
+                      )}
                       {model.tier === 'high-scale' && (
                         <>
                           <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
@@ -1347,60 +1536,78 @@ export function BotSetupView({
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
                       <span className="break-all font-mono">{model.repoId}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono uppercase tabular-nums">{model.dtype}</span>
+                      <span className="font-mono uppercase tabular-nums">
+                        {model.effectiveDtype ?? model.dtype}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">~{model.approxSizeMb} MB</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{model.minRamGb} GB RAM</span>
                       <span aria-hidden="true">·</span>
-                      <span
-                        className={`font-medium ${
-                          model.cached
-                            ? 'text-[#16A34A] dark:text-[#4ADE80]'
-                            : isWorking
-                              ? 'text-[#2563EB] dark:text-[#60A5FA]'
-                              : 'text-[#64748B] dark:text-[#94A3B8]'
-                        }`}
-                      >
-                        {model.cached
-                          ? 'Cached locally'
-                          : isWorking
-                            ? `Downloading (${model.downloadProgress ?? 0}%)`
-                            : 'Downloads on first use'}
+                      <span className={`inline-flex items-center gap-1.5 font-medium ${disp.textClass}`}>
+                        <span
+                          className={`${isWorking || model.status === 'in_use' ? 'sn-live-ping ' : ''}inline-block h-1.5 w-1.5 shrink-0 rounded-full ${disp.dotClass}`}
+                        />
+                        <span>{disp.label}</span>
                       </span>
                     </div>
+                    {isWorking && model.statusDetail && (
+                      <p className="sn-banner-in mt-1 truncate font-mono text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                        {model.statusDetail}
+                      </p>
+                    )}
+                    {!isWorking && model.status === 'in_use' && model.statusDetail && (
+                      <p className="sn-banner-in mt-1 font-mono text-[11px] text-[#2563EB] dark:text-[#60A5FA]">
+                        {model.statusDetail}
+                      </p>
+                    )}
                     {model.lastError && !isWorking && (
-                      <p className="mt-1 text-[11px] text-[#DC2626] dark:text-[#F87171]">
+                      <p className="sn-banner-in mt-1 text-[11px] text-[#DC2626] dark:text-[#F87171]">
                         {model.lastError}
                       </p>
                     )}
-                    {isWorking && model.downloadProgress !== null && (
-                      <div className="mt-2 h-1.5 w-56 overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
-                        <div
-                          className="h-full bg-[#2563EB] transition-[width] duration-200 dark:bg-[#3B82F6]"
-                          style={{ width: `${model.downloadProgress}%` }}
-                        />
+                    {isWorking && (
+                      <div className="mt-2 h-1.5 w-60 max-w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
+                        {disp.progress !== null ? (
+                          <div
+                            className="sn-progress-bar h-full rounded-full bg-[#2563EB] transition-[width] duration-300 ease-out dark:bg-[#3B82F6]"
+                            style={{ width: `${Math.min(100, Math.max(4, disp.progress))}%` }}
+                          />
+                        ) : (
+                          <div className="sn-indeterminate-bar h-full w-full rounded-full text-[#D97706] dark:text-[#FBBF24]" />
+                        )}
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {!isSavedDefault && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSetDefaultModel(model.id)}
+                        disabled={isSwitching || isRemoving}
+                        className="sn-btn-press inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:border-[#60A5FA] dark:hover:text-[#93C5FD]"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        {isSwitching ? 'Switching...' : 'Set Default'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handlePreloadModel(model.id)}
-                      disabled={isWorking || isRemoving}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
+                      disabled={isWorking || isRemoving || model.loaded || model.inUse}
+                      className="sn-btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                     >
                       <DownloadCloud className="h-3.5 w-3.5 text-[#475569] dark:text-[#94A3B8]" />
-                      {model.cached ? 'Verify / Warm' : isWorking ? 'Downloading...' : 'Preload'}
+                      {progressButtonLabel}
                     </button>
                     {!model.builtIn && (
                       <button
                         type="button"
                         onClick={() => handleRemoveCustomModel(model.id, model.label)}
-                        disabled={isWorking || isRemoving}
+                        disabled={isWorking || isRemoving || model.inUse}
                         aria-label={`Remove ${model.label}`}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
+                        className="sn-btn-press inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         Remove

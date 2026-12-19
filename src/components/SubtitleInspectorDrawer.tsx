@@ -31,6 +31,7 @@ import {
   type VideoExportAspect,
   type VideoExportQuality,
   type WhisperModelId,
+  type WhisperModelStatus,
   type WhisperTask,
 } from '../shared/types.ts';
 import {
@@ -43,6 +44,7 @@ import {
 } from '../shared/subtitleStyles.ts';
 import { getAllModelDefinitions } from '../shared/whisperModels.ts';
 import { api, type JobDetailResponse } from '../lib/api.ts';
+import { getModelStatusDisplay } from '../lib/modelStatus.ts';
 import {
   formatBytes,
   formatCueTimestamp,
@@ -60,6 +62,8 @@ interface SubtitleInspectorDrawerProps {
   onClose: () => void;
   authToken: string | null;
   customModels?: CustomWhisperModelConfig[];
+  defaultModel?: WhisperModelId;
+  models?: WhisperModelStatus[];
   onActionSuccess: (msg: string) => void;
   onActionError: (msg: string) => void;
 }
@@ -101,6 +105,8 @@ export function SubtitleInspectorDrawer({
   onClose,
   authToken,
   customModels,
+  defaultModel,
+  models,
   onActionSuccess,
   onActionError,
 }: SubtitleInspectorDrawerProps) {
@@ -109,7 +115,7 @@ export function SubtitleInspectorDrawer({
   const [tab, setTab] = useState<InspectorTab>('cues');
   const [cueQuery, setCueQuery] = useState('');
   const [copied, setCopied] = useState(false);
-  const [rerunModel, setRerunModel] = useState<WhisperModelId>('whisper-base');
+  const [rerunModel, setRerunModel] = useState<WhisperModelId>(defaultModel ?? 'whisper-tiny');
   const [rerunTask, setRerunTask] = useState<WhisperTask>('transcribe');
   const [busy, setBusy] = useState(false);
   const [zipBusy, setZipBusy] = useState(false);
@@ -158,10 +164,22 @@ export function SubtitleInspectorDrawer({
     canSave: false,
     canEdit: false,
   });
+  const customModelsRef = useRef(customModels);
+  const defaultModelRef = useRef(defaultModel);
   useEffect(() => {
     onCloseRef.current = onClose;
     onActionErrorRef.current = onActionError;
-  }, [onClose, onActionError]);
+    customModelsRef.current = customModels;
+    defaultModelRef.current = defaultModel;
+  }, [onClose, onActionError, customModels, defaultModel]);
+
+  useEffect(() => {
+    const validIds = new Set(getAllModelDefinitions(customModels).map((m) => m.id));
+    setRerunModel((cur) => {
+      if (validIds.has(cur)) return cur;
+      return defaultModel && validIds.has(defaultModel) ? defaultModel : 'whisper-tiny';
+    });
+  }, [customModels, defaultModel]);
 
   const syncCueDraftsFromSegments = useCallback((segs: SubtitleSegment[]) => {
     setCueDrafts(
@@ -242,14 +260,16 @@ export function SubtitleInspectorDrawer({
         if (!cancelled) {
           setDetail(res);
           syncCueDraftsFromSegments(res.job.segments ?? []);
+          const registeredModels = getAllModelDefinitions(customModelsRef.current);
+          const validModelIds = new Set(registeredModels.map((m) => m.id));
+          const fallbackModel =
+            defaultModelRef.current && validModelIds.has(defaultModelRef.current)
+              ? defaultModelRef.current
+              : 'whisper-tiny';
           setRerunModel(
-            res.job.model === 'imported'
-              ? 'whisper-base'
-              : res.job.model === 'whisper-tiny'
-                ? 'whisper-base'
-                : res.job.model === 'whisper-base'
-                  ? 'whisper-small'
-                  : 'whisper-large-v3-turbo',
+            res.job.model !== 'imported' && validModelIds.has(res.job.model)
+              ? res.job.model
+              : fallbackModel,
           );
           setRerunTask(res.job.task === 'translate' ? 'translate' : 'transcribe');
           setFindOpen(false);
@@ -407,6 +427,15 @@ export function SubtitleInspectorDrawer({
           overlapsPrev: d.overlapsPrev,
         })),
     [parsedDrafts],
+  );
+
+  const registeredModels = useMemo(
+    () => getAllModelDefinitions(customModels),
+    [customModels],
+  );
+  const modelStatusById = useMemo(
+    () => new Map((models ?? []).map((m) => [m.id, m])),
+    [models],
   );
 
   if (!jobId) return null;
@@ -800,14 +829,28 @@ export function SubtitleInspectorDrawer({
 
   const handleRetry = async (modelOverride?: WhisperModelId, taskOverride?: WhisperTask) => {
     if (!job || busy) return;
+    const requestedModel = modelOverride ?? rerunModel;
+    if (!registeredModels.some((m) => m.id === requestedModel)) {
+      onActionError(`Selected Whisper model "${requestedModel}" is no longer registered. Please choose another model.`);
+      return;
+    }
     setBusy(true);
     try {
-      await api.retryJob(authToken, job.id, {
-        ...(modelOverride ? { model: modelOverride } : {}),
+      const res = await api.retryJob(authToken, job.id, {
+        model: requestedModel,
         ...(taskOverride ? { task: taskOverride } : {}),
       });
+      if (res.job.model !== requestedModel) {
+        onActionError(
+          `Backend queued job with "${res.job.model}" instead of "${requestedModel}". Refresh state and try again.`,
+        );
+        return;
+      }
+      const modelLabel =
+        registeredModels.find((m) => m.id === res.job.model)?.shortLabel ??
+        res.job.model;
       onActionSuccess(
-        `Re-queued ${job.fileName} (${taskOverride === 'translate' ? 'translate → EN' : 'transcribe'})`,
+        `Re-queued ${job.fileName} with ${modelLabel} (${taskOverride === 'translate' ? 'translate → EN' : 'transcribe'})`,
       );
       onClose();
     } catch (err) {
@@ -859,7 +902,12 @@ export function SubtitleInspectorDrawer({
                   {job.source === 'telegram' ? `Telegram (${job.senderName})` : 'Local Upload'}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{job.model}</span>
+                <span
+                  className="font-mono tabular-nums"
+                  title={job.model}
+                >
+                  {registeredModels.find((m) => m.id === job.model)?.shortLabel ?? job.model}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">{formatDuration(job.durationSec)}</span>
                 <span aria-hidden="true">·</span>
@@ -1662,10 +1710,35 @@ export function SubtitleInspectorDrawer({
 
             {/* Footer Controls */}
             <div className="flex shrink-0 flex-col gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6 dark:border-[#1E293B] dark:bg-[#0B1120]">
-              <div className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                {job.sourceDeleted
-                  ? 'Raw source media purged after processing'
-                  : 'Source media preserved on local disk'}
+              <div className="min-w-0 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                <p>
+                  {job.sourceDeleted
+                    ? 'Raw source media purged after processing'
+                    : 'Source media preserved on local disk'}
+                </p>
+                {!job.sourceDeleted && (() => {
+                  const selectedStatus = modelStatusById.get(rerunModel);
+                  if (!selectedStatus) return null;
+                  const disp = getModelStatusDisplay(selectedStatus);
+                  return (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${disp.dotClass}`} />
+                      <span className={`font-medium ${disp.textClass}`}>
+                        {selectedStatus.shortLabel}: {disp.label}
+                      </span>
+                      {selectedStatus.statusDetail && selectedStatus.status === 'downloading' && (
+                        <span className="truncate font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                          ({selectedStatus.statusDetail})
+                        </span>
+                      )}
+                      {selectedStatus.status === 'error' && selectedStatus.lastError && (
+                        <span className="truncate text-[#DC2626] dark:text-[#F87171]" title={selectedStatus.lastError}>
+                          · {selectedStatus.lastError}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1677,11 +1750,14 @@ export function SubtitleInspectorDrawer({
                       onChange={(e) => setRerunModel(e.target.value as WhisperModelId)}
                       className="min-h-[38px] flex-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:min-h-0 sm:flex-initial dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
                     >
-                      {getAllModelDefinitions(customModels).map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.shortLabel}
-                        </option>
-                      ))}
+                      {registeredModels.map((m) => {
+                        const disp = getModelStatusDisplay(modelStatusById.get(m.id));
+                        return (
+                          <option key={m.id} value={m.id}>
+                            {m.shortLabel}{disp.compactSuffix}
+                          </option>
+                        );
+                      })}
                     </select>
                     <select
                       aria-label="Re-run task"

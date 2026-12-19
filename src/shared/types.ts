@@ -152,6 +152,15 @@ export interface BotStatus {
   botMaxFileMb?: number;
 }
 
+export type WhisperModelRuntimeState =
+  | 'not_downloaded'
+  | 'cached'
+  | 'downloading'
+  | 'loading'
+  | 'loaded'
+  | 'in_use'
+  | 'error';
+
 export interface WhisperModelStatus {
   id: WhisperModelId;
   label: string;
@@ -164,7 +173,15 @@ export interface WhisperModelStatus {
   dtype: WhisperQuantization;
   builtIn: boolean;
   cached: boolean;
+  loaded: boolean;
+  inUse: boolean;
+  inUseCount: number;
   loading: boolean;
+  status: WhisperModelRuntimeState;
+  statusDetail: string | null;
+  effectiveDtype: WhisperQuantization | null;
+  diskSizeMb: number | null;
+  lastLoadedAt: string | null;
   downloadProgress: number | null;
   lastError: string | null;
 }

@@ -442,7 +442,12 @@ export const api = {
   removeCustomModel(
     token: string | null,
     id: string,
-  ): Promise<{ ok: boolean; settings: BotSettings; diagnostics: SystemDiagnostics }> {
+  ): Promise<{
+    ok: boolean;
+    settings: BotSettings;
+    diagnostics: SystemDiagnostics;
+    reassignedJobs?: number;
+  }> {
     return requestJson(`/api/models/custom/${encodeURIComponent(id)}`, token, {
       method: 'DELETE',
     });

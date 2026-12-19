@@ -47,14 +47,15 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
             Host CPU Load
             {cpuWarning && (
-              <span className="inline-flex items-center gap-1 font-semibold text-[#B45309] dark:text-[#FBBF24]">
+              <span className="sn-warning-pulse inline-flex items-center gap-1 font-semibold text-[#B45309] dark:text-[#FBBF24]">
                 <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 Warning
               </span>
             )}
           </span>
           <span
-            className={`font-mono text-xs font-semibold tabular-nums ${
+            key={cpuPct}
+            className={`sn-number-pop font-mono text-xs font-semibold tabular-nums ${
               cpuWarning
                 ? 'text-[#B45309] dark:text-[#FBBF24]'
                 : 'text-[#0F172A] dark:text-[#F8FAFC]'
@@ -65,7 +66,7 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
         </div>
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
           <div
-            className={`h-full transition-[width] duration-300 ${cpuBarColor}`}
+            className={`${cpuPct > 0 ? 'sn-progress-bar ' : ''}h-full rounded-full transition-[width] duration-500 ease-out ${cpuBarColor}`}
             style={{ width: `${Math.min(100, Math.max(2, cpuPct))}%` }}
           />
         </div>
@@ -84,14 +85,15 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
             Host Memory
             {memWarning && (
-              <span className="inline-flex items-center gap-1 font-semibold text-[#B45309] dark:text-[#FBBF24]">
+              <span className="sn-warning-pulse inline-flex items-center gap-1 font-semibold text-[#B45309] dark:text-[#FBBF24]">
                 <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 Warning
               </span>
             )}
           </span>
           <span
-            className={`font-mono text-xs font-semibold tabular-nums ${
+            key={memPct}
+            className={`sn-number-pop font-mono text-xs font-semibold tabular-nums ${
               memWarning
                 ? 'text-[#B45309] dark:text-[#FBBF24]'
                 : 'text-[#0F172A] dark:text-[#F8FAFC]'
@@ -102,7 +104,7 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
         </div>
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
           <div
-            className={`h-full transition-[width] duration-300 ${memBarColor}`}
+            className={`${memPct > 0 ? 'sn-progress-bar ' : ''}h-full rounded-full transition-[width] duration-500 ease-out ${memBarColor}`}
             style={{ width: `${Math.min(100, Math.max(2, memPct))}%` }}
           />
         </div>
@@ -117,46 +119,70 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
           Pipeline Stages
         </span>
         <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs text-[#0F172A] tabular-nums dark:text-[#F1F5F9]">
-          <span>
-            FFmpeg{' '}
-            <span
-              className={
-                stages.ffmpegActive > 0
-                  ? 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'
-                  : 'text-[#64748B] dark:text-[#94A3B8]'
-              }
-            >
-              {stages.ffmpegActive}/{stages.ffmpegLimit}
+          <span className="inline-flex items-center gap-1.5">
+            {stages.ffmpegActive > 0 && (
+              <span
+                className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current text-[#2563EB] dark:text-[#60A5FA]"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              FFmpeg{' '}
+              <span
+                className={
+                  stages.ffmpegActive > 0
+                    ? 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'text-[#64748B] dark:text-[#94A3B8]'
+                }
+              >
+                {stages.ffmpegActive}/{stages.ffmpegLimit}
+              </span>
             </span>
           </span>
           <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
             ·
           </span>
-          <span>
-            Whisper{' '}
-            <span
-              className={
-                stages.whisperActive > 0
-                  ? 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'
-                  : 'text-[#64748B] dark:text-[#94A3B8]'
-              }
-            >
-              {stages.whisperActive}/{stages.whisperLimit}
+          <span className="inline-flex items-center gap-1.5">
+            {stages.whisperActive > 0 && (
+              <span
+                className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current text-[#2563EB] dark:text-[#60A5FA]"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              Whisper{' '}
+              <span
+                className={
+                  stages.whisperActive > 0
+                    ? 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'text-[#64748B] dark:text-[#94A3B8]'
+                }
+              >
+                {stages.whisperActive}/{stages.whisperLimit}
+              </span>
             </span>
           </span>
           <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
             ·
           </span>
-          <span>
-            Send{' '}
-            <span
-              className={
-                stages.deliveryActive > 0
-                  ? 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'
-                  : 'text-[#64748B] dark:text-[#94A3B8]'
-              }
-            >
-              {stages.deliveryActive}/{stages.deliveryLimit}
+          <span className="inline-flex items-center gap-1.5">
+            {stages.deliveryActive > 0 && (
+              <span
+                className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current text-[#2563EB] dark:text-[#60A5FA]"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              Send{' '}
+              <span
+                className={
+                  stages.deliveryActive > 0
+                    ? 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'text-[#64748B] dark:text-[#94A3B8]'
+                }
+              >
+                {stages.deliveryActive}/{stages.deliveryLimit}
+              </span>
             </span>
           </span>
         </div>
@@ -172,12 +198,20 @@ export function EngineLoadBar({ diagnostics, settings }: EngineLoadBarProps) {
             Memory Guard
           </span>
           <span
-            className={`text-xs font-semibold ${
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
               diagnostics.memoryGuardActive
-                ? 'text-[#D97706] dark:text-[#FBBF24]'
+                ? 'sn-warning-pulse text-[#D97706] dark:text-[#FBBF24]'
                 : 'text-[#16A34A] dark:text-[#4ADE80]'
             }`}
           >
+            <span
+              className={`sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current ${
+                diagnostics.memoryGuardActive
+                  ? 'text-[#D97706] dark:text-[#FBBF24]'
+                  : 'text-[#16A34A] dark:text-[#4ADE80]'
+              }`}
+              aria-hidden="true"
+            />
             {diagnostics.memoryGuardActive ? 'Throttling' : 'Nominal'}
           </span>
         </div>

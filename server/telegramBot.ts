@@ -252,6 +252,7 @@ export class TelegramBotService {
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       signal: combinedSignal,
+      redirect: 'error',
     });
 
     const data = await this.parseTelegramJson<T>(res, method);
@@ -341,6 +342,7 @@ export class TelegramBotService {
           method: 'POST',
           body: form,
           signal: AbortSignal.timeout(uploadTimeoutMs),
+          redirect: 'error',
         });
         const data = await this.parseTelegramJson<unknown>(res, method);
         if (!res.ok || !data.ok) {
@@ -1217,6 +1219,7 @@ export class TelegramBotService {
       const baseUrl = this.getApiBaseUrl();
       const dlRes = await fetch(`${baseUrl}/file/bot${token}/${rawFilePath}`, {
         signal: AbortSignal.timeout(isLocal ? 300_000 : 120_000),
+        redirect: 'error',
       });
       if (!dlRes.ok) {
         throw new Error(`Failed to download media from Telegram (${dlRes.status})`);

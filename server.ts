@@ -315,6 +315,11 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+  if (passcode.length > 256) {
+    recordLoginFailure(clientIp);
+    res.status(401).json({ error: 'Invalid administrator passcode' });
+    return;
+  }
   if (!jobManager.isPasscodeRequired()) {
     clearLoginFailures(clientIp);
     res.json({ token: issueSessionToken(), authenticated: true });
@@ -341,6 +346,10 @@ app.post('/api/auth/logout', (req, res) => {
 app.post('/api/auth/passcode', requireAdminAuth, (req, res) => {
   try {
     const raw = typeof req.body?.passcode === 'string' ? req.body.passcode : null;
+    if (raw !== null && raw.trim().length > 256) {
+      res.status(400).json({ error: 'Passcode must be 256 characters or fewer' });
+      return;
+    }
     jobManager.setLocalAdminPasscode(raw);
     const token = raw && raw.trim() ? issueSessionToken() : null;
     revokeAllSessionsAndSockets(token);
@@ -378,7 +387,7 @@ app.get('/api/jobs/:id', requireAdminAuth, (req, res) => {
       json: formatJson(segments, {
         fileName: job.fileName,
         model: job.model,
-        language: job.language,
+        language: job.detectedLanguage && job.language === 'auto' ? job.detectedLanguage : job.language,
         durationSec: job.durationSec,
         subtitleStyle: job.subtitleStyle,
       }),
@@ -568,8 +577,12 @@ app.post('/api/jobs/upload', requireAdminAuth, (req, res) => {
     }
 
     const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
-    const model: WhisperModelId | undefined =
-      rawModel && jobManager.isValidModelId(rawModel) ? rawModel : undefined;
+    if (rawModel && !jobManager.isValidModelId(rawModel)) {
+      void safeRemoveFile(file.path, UPLOADS_DIR);
+      res.status(400).json({ error: `Invalid or unregistered Whisper model "${rawModel}".` });
+      return;
+    }
+    const model: WhisperModelId | undefined = rawModel || undefined;
     const language = typeof req.body?.language === 'string' ? req.body.language.trim() : undefined;
 
     let requestedFormats: SubtitleFormat[] | undefined;
@@ -768,7 +781,7 @@ app.patch('/api/jobs/:id/segments', requireAdminAuth, async (req, res) => {
         json: formatJson(segments, {
           fileName: job.fileName,
           model: job.model,
-          language: job.language,
+          language: job.detectedLanguage && job.language === 'auto' ? job.detectedLanguage : job.language,
           durationSec: job.durationSec,
           subtitleStyle: job.subtitleStyle,
         }),
@@ -796,15 +809,25 @@ app.post('/api/jobs/:id/retry', requireAdminAuth, (req, res) => {
     rawTask === 'translate' ? 'translate' : rawTask === 'transcribe' ? 'transcribe' : undefined;
   const enhanceSpeech =
     typeof req.body?.enhanceSpeech === 'boolean' ? req.body.enhanceSpeech : undefined;
+  let model: WhisperModelId | undefined;
+  if (req.body?.model !== undefined) {
+    const rawModel = typeof req.body.model === 'string' ? req.body.model.trim() : '';
+    if (!rawModel || !jobManager.isValidModelId(rawModel)) {
+      res.status(400).json({ error: `Invalid or unregistered Whisper model "${String(req.body.model)}".` });
+      return;
+    }
+    model = rawModel;
+  }
   const { job, error } = jobManager.retryJob(String(req.params.id), {
-    model: req.body?.model,
+    model,
     language: req.body?.language,
     task,
     enhanceSpeech,
     requestedFormats: req.body?.requestedFormats,
   });
   if (!job) {
-    res.status(409).json({ error: error || 'Unable to retry job' });
+    const isModelError = Boolean(error && error.includes('Whisper model'));
+    res.status(isModelError ? 400 : 409).json({ error: error || 'Unable to retry job' });
     return;
   }
   res.json({ job });
@@ -850,7 +873,7 @@ app.post('/api/jobs/:id/restyle', requireAdminAuth, async (req, res) => {
         json: formatJson(segments, {
           fileName: job.fileName,
           model: job.model,
-          language: job.language,
+          language: job.detectedLanguage && job.language === 'auto' ? job.detectedLanguage : job.language,
           durationSec: job.durationSec,
           subtitleStyle: job.subtitleStyle,
         }),
@@ -1042,8 +1065,8 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
     res.status(400).json({ error: 'Invalid JSON request body' });
     return;
   }
-  const message = err instanceof Error ? err.message : 'Internal server error';
-  res.status(500).json({ error: message });
+  console.error('[SubNest] API error:', err instanceof Error ? err.message : err);
+  res.status(500).json({ error: 'Internal server error' });
 });
 
 // HTTP + WebSocket Server Bootstrap
@@ -1076,6 +1099,41 @@ async function startServer(): Promise<void> {
         socket.destroy();
       }
       return;
+    }
+
+    // Validate Origin header when provided by browsers to prevent cross-site WebSocket hijacking
+    const originHeader = request.headers.origin;
+    if (typeof originHeader === 'string' && originHeader.trim()) {
+      try {
+        const originHost = new URL(originHeader).hostname.toLowerCase();
+        const rawHost =
+          typeof request.headers.host === 'string' ? request.headers.host.trim() : '';
+        const forwardedHost =
+          typeof request.headers['x-forwarded-host'] === 'string'
+            ? request.headers['x-forwarded-host'].split(',')[0].trim()
+            : '';
+        const allowedHosts = new Set<string>();
+        for (const candidate of [rawHost, forwardedHost]) {
+          if (!candidate) continue;
+          try {
+            allowedHosts.add(new URL(`http://${candidate}`).hostname.toLowerCase());
+          } catch {
+            // Ignore malformed host candidate
+          }
+        }
+        const isLoopbackOrigin = originHost === 'localhost' || originHost === '127.0.0.1' || originHost === '::1';
+        const isLoopbackHost =
+          allowedHosts.has('localhost') || allowedHosts.has('127.0.0.1') || allowedHosts.has('::1');
+        if (!allowedHosts.has(originHost) && !(isLoopbackOrigin && isLoopbackHost)) {
+          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      } catch {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
     }
 
     wss.handleUpgrade(request, socket, head, (ws) => {

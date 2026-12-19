@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Lock } from 'lucide-react';
 import type { ThemeMode } from '../hooks/useTheme.ts';
 import { AppFooter } from './AppFooter.tsx';
+import { PipMascot } from './PipMascot.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 
 interface PasscodeGateProps {
@@ -36,9 +36,9 @@ export function PasscodeGate({ onUnlock, theme, onToggleTheme }: PasscodeGatePro
       </div>
 
       <div className="w-full max-w-sm rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 sm:p-6 dark:border-[#1E293B] dark:bg-[#0F172A]">
-        <div className="mb-4 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]">
-            <Lock className="h-4 w-4" />
+        <div className="mb-4 flex items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B]">
+            <PipMascot mood="listening" size="xs" className="h-9 w-9" />
           </div>
           <div className="min-w-0">
             <h1 className="text-base font-semibold text-[#0F172A] dark:text-[#F8FAFC]">

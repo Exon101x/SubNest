@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bell,
   History,
+  Home,
   Lock,
   Menu,
   Palette,
@@ -18,6 +19,7 @@ import {
 import { useConsoleStore } from './hooks/useConsoleStore.ts';
 import { useMotionPreference } from './hooks/useMotionPreference.ts';
 import { useTheme } from './hooks/useTheme.ts';
+import { HomeView } from './components/HomeView.tsx';
 import { QueueMonitorView } from './components/QueueMonitorView.tsx';
 import { JobHistoryView } from './components/JobHistoryView.tsx';
 import { SubtitleStyleStudioView } from './components/SubtitleStyleStudioView.tsx';
@@ -36,7 +38,7 @@ import { api } from './lib/api.ts';
 import { LOAD_WARNING_THRESHOLD_PCT } from './lib/etrEstimator.ts';
 import { isActiveJobStatus } from './lib/formatters.ts';
 
-type NavTab = 'queue' | 'history' | 'style' | 'setup' | 'logs';
+type NavTab = 'home' | 'queue' | 'history' | 'style' | 'setup' | 'logs';
 
 const NAV_ITEMS: ReadonlyArray<{
   id: NavTab;
@@ -44,6 +46,7 @@ const NAV_ITEMS: ReadonlyArray<{
   breadcrumb: string;
   icon: typeof Activity;
 }> = [
+  { id: 'home', label: 'Home', breadcrumb: 'Home', icon: Home },
   { id: 'queue', label: 'Queue & Monitor', breadcrumb: 'Queue & Monitor', icon: Activity },
   { id: 'history', label: 'Job History', breadcrumb: 'Job History', icon: History },
   { id: 'style', label: 'Subtitle Style', breadcrumb: 'Subtitle Style & Engine Studio', icon: Palette },
@@ -55,7 +58,7 @@ export default function App() {
   const store = useConsoleStore();
   const { theme, toggleTheme } = useTheme();
   const { reducedMotion, toggleMotion } = useMotionPreference();
-  const [activeTab, setActiveTab] = useState<NavTab>('queue');
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [uploadOpen, setUploadOpen] = useState(false);
   const [inspectJobId, setInspectJobId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -208,12 +211,23 @@ export default function App() {
   const getItemCount = (id: NavTab): number | null =>
     id === 'queue' ? queuedOrActiveCount : id === 'history' ? historyCount : null;
 
+  const activeJobCount = store.jobs.filter((j) => isActiveJobStatus(j.status)).length;
+  const logoMood = activeJobCount > 0 ? 'working' : 'idle';
+
   const sidebarContent = (
     <div className="flex h-full flex-col">
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-5 dark:border-[#1E293B]">
-        <span className="font-display text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap dark:text-[#F8FAFC]">
-          SubNest
-        </span>
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-4 dark:border-[#1E293B]">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('home');
+            setMobileNavOpen(false);
+          }}
+          className="inline-flex items-center gap-2 font-display text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap transition-opacity hover:opacity-80 dark:text-[#F8FAFC]"
+        >
+          <PipMascot mood={logoMood} size="xs" className="h-8 w-8" />
+          <span>SubNest</span>
+        </button>
         <button
           type="button"
           onClick={() => setMobileNavOpen(false)}
@@ -239,24 +253,33 @@ export default function App() {
                 setMobileNavOpen(false);
               }}
               aria-current={active ? 'page' : undefined}
-              className={`flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors whitespace-nowrap lg:min-h-0 ${
+              className={`relative flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium transition-all duration-150 whitespace-nowrap lg:min-h-0 ${
                 active
                   ? 'bg-[#EFF6FF] text-[#1D4ED8] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
-                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
+                  : 'text-[#475569] hover:translate-x-0.5 hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
               }`}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="sn-nav-indicator absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-[#2563EB] dark:bg-[#60A5FA]"
+                />
+              )}
               <span className="flex items-center gap-2.5">
                 <Icon
-                  className={`h-4 w-4 shrink-0 ${
+                  className={`h-4 w-4 shrink-0 transition-transform duration-150 ${
                     active
-                      ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                      ? 'scale-105 text-[#2563EB] dark:text-[#60A5FA]'
                       : 'text-[#64748B] dark:text-[#64748B]'
                   }`}
                 />
                 {item.label}
               </span>
               {count !== null && count > 0 && (
-                <span className="font-mono text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                <span
+                  key={count}
+                  className="sn-number-pop font-mono text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]"
+                >
                   {count}
                 </span>
               )}
@@ -269,13 +292,19 @@ export default function App() {
         <div className="flex items-center justify-between">
           <span>Stream</span>
           <span
-            className={
+            className={`inline-flex items-center gap-1.5 ${
               store.wsConnected
                 ? 'font-medium text-[#16A34A] dark:text-[#4ADE80]'
                 : 'text-[#D97706] dark:text-[#FBBF24]'
-            }
+            }`}
           >
-            {store.wsConnected ? 'Live' : 'Reconnecting'}
+            {store.wsConnected && (
+              <span
+                className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current"
+                aria-hidden="true"
+              />
+            )}
+            <span>{store.wsConnected ? 'Live' : 'Reconnecting'}</span>
           </span>
         </div>
         <div className="mt-1 flex items-center justify-between">
@@ -305,12 +334,15 @@ export default function App() {
       >
         <div className="sticky top-0 flex h-[100dvh] flex-col items-center">
           <div className="flex h-14 w-full shrink-0 items-center justify-center border-b border-[#E2E8F0] dark:border-[#1E293B]">
-            <span
-              className="font-display text-sm font-bold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]"
-              title="SubNest"
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              aria-label="Go to SubNest homepage"
+              title="SubNest Home"
+              className="flex h-10 w-10 items-center justify-center rounded-md transition-transform duration-150 hover:scale-105"
             >
-              SN
-            </span>
+              <PipMascot mood={logoMood} size="xs" className="h-9 w-9" />
+            </button>
           </div>
 
           <nav className="flex flex-1 flex-col items-center gap-1.5 py-4" aria-label="Primary navigation">
@@ -362,12 +394,18 @@ export default function App() {
           <div className="flex w-full shrink-0 flex-col items-center gap-2.5 border-t border-[#E2E8F0] py-3.5 dark:border-[#1E293B]">
             <div className="group relative flex items-center justify-center">
               <span
-                className={`font-mono text-[10px] font-semibold uppercase tracking-wide ${
+                className={`inline-flex items-center gap-1 font-mono text-[10px] font-semibold uppercase tracking-wide ${
                   store.wsConnected
                     ? 'text-[#16A34A] dark:text-[#4ADE80]'
                     : 'text-[#D97706] dark:text-[#FBBF24]'
                 }`}
               >
+                {store.wsConnected && (
+                  <span
+                    className="sn-live-ping inline-block h-1.5 w-1.5 rounded-full bg-current"
+                    aria-hidden="true"
+                  />
+                )}
                 {store.wsConnected ? 'Live' : 'Wait'}
               </span>
               <span
@@ -568,6 +606,18 @@ export default function App() {
             </div>
           ) : (
             <div key={activeTab} className="sn-view-enter">
+              {activeTab === 'home' && (
+                <HomeView
+                  jobs={store.jobs}
+                  settings={store.settings}
+                  botStatus={store.botStatus}
+                  diagnostics={store.diagnostics}
+                  wsConnected={store.wsConnected}
+                  onNavigate={(tab) => setActiveTab(tab)}
+                  onOpenUpload={() => setUploadOpen(true)}
+                  onInspectJob={(id) => setInspectJobId(id)}
+                />
+              )}
               {activeTab === 'queue' && (
                 <QueueMonitorView
                   jobs={store.jobs}
@@ -575,6 +625,7 @@ export default function App() {
                   botStatus={store.botStatus}
                   diagnostics={store.diagnostics}
                   authToken={store.authToken}
+                  reducedMotion={reducedMotion}
                   onOpenUpload={() => setUploadOpen(true)}
                   onInspectJob={(id) => setInspectJobId(id)}
                   onGoToSetup={() => setActiveTab('setup')}
@@ -631,6 +682,7 @@ export default function App() {
         onClose={() => setUploadOpen(false)}
         authToken={store.authToken}
         settings={store.settings}
+        models={store.diagnostics?.models}
         onUploaded={(name) => {
           store.pushToast('success', `Enqueued ${name} for local Whisper transcription.`);
           setActiveTab('queue');
@@ -643,6 +695,8 @@ export default function App() {
         onClose={() => setInspectJobId(null)}
         authToken={store.authToken}
         customModels={store.settings?.customModels}
+        defaultModel={store.settings?.defaultModel}
+        models={store.diagnostics?.models}
         onActionSuccess={(msg) => store.pushToast('success', msg)}
         onActionError={(msg) => store.pushToast('error', msg)}
       />
@@ -681,6 +735,7 @@ export default function App() {
         loading={store.loading}
         highLoadActive={highLoadActive}
         uploadOpen={uploadOpen}
+        overlayOpen={uploadOpen || Boolean(inspectJobId) || paletteOpen || mobileNavOpen}
         toasts={store.toasts}
         reducedMotion={reducedMotion}
         onToggleMotion={() => {
@@ -714,7 +769,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => store.dismissToast(toast.id)}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
+                className="sn-btn-press flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
                 aria-label="Dismiss notification"
               >
                 <X className="h-3.5 w-3.5" />

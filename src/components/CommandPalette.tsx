@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   History,
+  Home,
   Moon,
   Palette,
   Pause,
@@ -19,7 +20,7 @@ import {
 import type { JobRecord } from '../shared/types.ts';
 import { statusLabel } from '../lib/formatters.ts';
 
-export type PaletteNavTarget = 'queue' | 'history' | 'style' | 'setup' | 'logs';
+export type PaletteNavTarget = 'home' | 'queue' | 'history' | 'style' | 'setup' | 'logs';
 
 interface CommandItem {
   id: string;
@@ -122,6 +123,7 @@ export function CommandPalette({
     ];
 
     const nav: CommandItem[] = [
+      { id: 'nav-home', group: 'Navigate', label: 'Home', icon: Home, run: () => onNavigate('home') },
       { id: 'nav-queue', group: 'Navigate', label: 'Queue & Monitor', icon: Activity, run: () => onNavigate('queue') },
       { id: 'nav-history', group: 'Navigate', label: 'Job History', icon: History, run: () => onNavigate('history') },
       { id: 'nav-style', group: 'Navigate', label: 'Subtitle Style Studio', icon: Palette, run: () => onNavigate('style') },
