@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Square, Upload, X, FileAudio, FileVideo, Check } from 'lucide-react';
+import { Mic, Square, Upload, X, FileAudio, FileVideo, FileText, Check, Trash2 } from 'lucide-react';
 import {
   FORMAT_META,
   SUPPORTED_LANGUAGES,
@@ -7,6 +7,7 @@ import {
   type SubtitleFormat,
   type SubtitleStyle,
   type WhisperModelId,
+  type WhisperTask,
 } from '../shared/types.ts';
 import {
   DEFAULT_SUBTITLE_STYLE,
@@ -17,6 +18,7 @@ import {
 import { getAllModelDefinitions } from '../shared/whisperModels.ts';
 import { api } from '../lib/api.ts';
 import { formatBytes, formatDuration } from '../lib/formatters.ts';
+import { AudioEqualizer } from './AudioEqualizer.tsx';
 
 interface UploadMediaDrawerProps {
   open: boolean;
@@ -37,19 +39,27 @@ export function UploadMediaDrawer({
   onUploaded,
   onError,
 }: UploadMediaDrawerProps) {
-  const [mode, setMode] = useState<'file' | 'record'>('file');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [mode, setMode] = useState<'file' | 'record' | 'import'>('file');
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [subtitleImportFile, setSubtitleImportFile] = useState<File | null>(null);
+  const [companionVideoFile, setCompanionVideoFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
   const [model, setModel] = useState<WhisperModelId>(settings?.defaultModel ?? 'whisper-tiny');
   const [language, setLanguage] = useState<string>(settings?.defaultLanguage ?? 'auto');
+  const [task, setTask] = useState<WhisperTask>(settings?.defaultTask ?? 'transcribe');
   const [formats, setFormats] = useState<SubtitleFormat[]>(
     settings?.defaultFormats ?? ['srt', 'vtt', 'ass', 'txt'],
   );
   const [styleChoice, setStyleChoice] = useState<'default' | 'classic' | 'cinema' | 'creator_box' | 'minimal'>('default');
+  const [enhanceSpeech, setEnhanceSpeech] = useState<boolean>(
+    settings?.defaultEnhanceSpeech ?? true,
+  );
+  const [initialPrompt, setInitialPrompt] = useState<string>(settings?.initialPrompt ?? '');
 
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadBatchStatus, setUploadBatchStatus] = useState<string | null>(null);
 
   // Browser mic recorder state for zero-friction local Whisper testing
   const [recording, setRecording] = useState(false);
@@ -58,6 +68,8 @@ export function UploadMediaDrawer({
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const subtitleInputRef = useRef<HTMLInputElement | null>(null);
+  const companionVideoInputRef = useRef<HTMLInputElement | null>(null);
 
   const wasOpenRef = useRef(false);
 
@@ -67,8 +79,11 @@ export function UploadMediaDrawer({
     if (justOpened && settings) {
       setModel(settings.defaultModel);
       setLanguage(settings.defaultLanguage);
+      setTask(settings.defaultTask ?? 'transcribe');
       setFormats(settings.defaultFormats.length > 0 ? settings.defaultFormats : ['srt', 'vtt', 'ass', 'txt']);
       setStyleChoice('default');
+      setEnhanceSpeech(settings.defaultEnhanceSpeech ?? true);
+      setInitialPrompt(settings.initialPrompt ?? '');
     }
   }, [open, settings]);
 
@@ -91,9 +106,29 @@ export function UploadMediaDrawer({
     });
   };
 
-  const handleFilePick = (file: File | null) => {
-    if (!file) return;
-    setSelectedFile(file);
+  const handleFilesPick = (files: FileList | File[] | null) => {
+    if (!files) return;
+    const incoming = Array.from(files);
+    if (incoming.length === 0) return;
+    setSelectedFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+      const next = [...prev];
+      for (const f of incoming) {
+        const key = `${f.name}:${f.size}:${f.lastModified}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(f);
+        }
+      }
+      return next;
+    });
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const removeSelectedFile = (idx: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const startRecording = async () => {
@@ -128,7 +163,7 @@ export function UploadMediaDrawer({
         const blob = new Blob(recordChunksRef.current, { type: actualMime });
         const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         const file = new File([blob], `mic_test_${stamp}.${ext}`, { type: actualMime });
-        setSelectedFile(file);
+        setSelectedFiles([file]);
         setRecording(false);
         if (recordTimerRef.current !== null) {
           window.clearInterval(recordTimerRef.current);
@@ -160,49 +195,113 @@ export function UploadMediaDrawer({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFile || uploading) return;
+    if (uploading) return;
 
     const resolvedStyle: SubtitleStyle =
       styleChoice === 'default'
         ? sanitizeSubtitleStyle(settings?.defaultSubtitleStyle, DEFAULT_SUBTITLE_STYLE)
         : getPresetStyle(styleChoice);
 
+    if (mode === 'import') {
+      if (!subtitleImportFile) return;
+      setUploading(true);
+      setUploadProgress(0);
+      setUploadBatchStatus('Importing subtitle file...');
+      try {
+        await api.importSubtitles(authToken, {
+          subtitleFile: subtitleImportFile,
+          videoFile: companionVideoFile,
+          formats,
+          subtitleStyle: resolvedStyle,
+          onUploadProgress: setUploadProgress,
+        });
+        onUploaded(subtitleImportFile.name);
+        setSubtitleImportFile(null);
+        setCompanionVideoFile(null);
+        setUploadProgress(0);
+        setUploadBatchStatus(null);
+        onClose();
+      } catch (err) {
+        onError(err instanceof Error ? err.message : 'Failed to import subtitles');
+      } finally {
+        setUploading(false);
+        setUploadBatchStatus(null);
+      }
+      return;
+    }
+
+    if (selectedFiles.length === 0) return;
+
     setUploading(true);
     setUploadProgress(0);
+    const total = selectedFiles.length;
+    let uploadedCount = 0;
+    const failed: string[] = [];
+
     try {
-      await api.uploadLocalMedia(authToken, {
-        file: selectedFile,
-        model,
-        language,
-        formats,
-        subtitleStyle: resolvedStyle,
-        onUploadProgress: setUploadProgress,
-      });
-      onUploaded(selectedFile.name);
-      setSelectedFile(null);
-      setUploadProgress(0);
-      onClose();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to enqueue local media');
+      for (let i = 0; i < total; i++) {
+        const file = selectedFiles[i];
+        setUploadBatchStatus(
+          total > 1 ? `Uploading file ${i + 1} of ${total}: ${file.name}` : `Uploading ${file.name}...`,
+        );
+        setUploadProgress(0);
+        try {
+          await api.uploadLocalMedia(authToken, {
+            file,
+            model,
+            language,
+            task,
+            formats,
+            subtitleStyle: resolvedStyle,
+            enhanceSpeech,
+            initialPrompt: initialPrompt.trim() || undefined,
+            onUploadProgress: setUploadProgress,
+          });
+          uploadedCount++;
+        } catch (err) {
+          failed.push(`${file.name} (${err instanceof Error ? err.message : 'failed'})`);
+        }
+      }
+
+      if (uploadedCount > 0) {
+        onUploaded(
+          uploadedCount === 1
+            ? selectedFiles[0].name
+            : `${uploadedCount} media files`,
+        );
+      }
+      if (failed.length > 0) {
+        onError(`Failed to enqueue: ${failed.join(', ')}`);
+      }
+      if (failed.length === 0) {
+        setSelectedFiles([]);
+        setUploadProgress(0);
+        setUploadBatchStatus(null);
+        onClose();
+      }
     } finally {
       setUploading(false);
+      setUploadBatchStatus(null);
     }
   };
 
-  const isVideoFile =
-    selectedFile &&
-    (selectedFile.type.startsWith('video/') ||
-      /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(selectedFile.name));
+  const isVideoName = (file: File) =>
+    file.type.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(file.name);
+
+  const canSubmit =
+    mode === 'import'
+      ? Boolean(subtitleImportFile) && !uploading
+      : selectedFiles.length > 0 && !uploading && !recording;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/30 dark:bg-black/60"
+      className="sn-backdrop-in fixed inset-0 z-50 flex justify-end bg-[#0F172A]/30 backdrop-blur-[1px] dark:bg-black/60"
       role="dialog"
       aria-modal="true"
       aria-labelledby="upload-drawer-title"
     >
       <div className="fixed inset-0" onClick={uploading ? undefined : onClose} />
-      <div className="relative z-10 flex h-[100dvh] w-full flex-col bg-[#FFFFFF] sm:max-w-lg sm:border-l sm:border-[#E2E8F0] dark:bg-[#0F172A] sm:dark:border-[#1E293B]">
+      <div className="sn-drawer-right-in relative z-10 flex h-[100dvh] w-full flex-col bg-[#FFFFFF] shadow-xl sm:max-w-lg sm:border-l sm:border-[#E2E8F0] dark:bg-[#0F172A] sm:dark:border-[#1E293B]">
         <div className="flex shrink-0 items-center justify-between border-b border-[#E2E8F0] px-4 py-3.5 sm:px-6 sm:py-4 dark:border-[#1E293B]">
           <div className="min-w-0">
             <h2
@@ -229,28 +328,39 @@ export function UploadMediaDrawer({
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {/* Source mode switch */}
-          <div className="mb-5 flex items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
+          <div className="mb-5 grid grid-cols-3 items-center gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
             <button
               type="button"
               onClick={() => setMode('file')}
-              className={`min-h-[38px] flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
+              className={`min-h-[38px] whitespace-nowrap rounded px-2 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
                 mode === 'file'
                   ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                   : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
               }`}
             >
-              Upload Video or Audio
+              Upload Media
             </button>
             <button
               type="button"
               onClick={() => setMode('record')}
-              className={`min-h-[38px] flex-1 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
+              className={`min-h-[38px] whitespace-nowrap rounded px-2 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
                 mode === 'record'
                   ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
                   : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
               }`}
             >
-              Record Mic Clip
+              Record Mic
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('import')}
+              className={`min-h-[38px] whitespace-nowrap rounded px-2 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
+                mode === 'import'
+                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                  : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+              }`}
+            >
+              Import SRT/VTT
             </button>
           </div>
 
@@ -264,33 +374,44 @@ export function UploadMediaDrawer({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragActive(false);
-                const dropped = e.dataTransfer.files?.[0] ?? null;
-                handleFilePick(dropped);
+                handleFilesPick(e.dataTransfer.files);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className={`mb-5 flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-6 py-8 text-center transition-colors ${
+              className={`mb-5 flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-6 py-8 text-center transition-[background-color,border-color,transform] duration-150 ${
                 dragActive
-                  ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/40'
+                  ? 'sn-dropzone-active border-[#2563EB] bg-[#EFF6FF] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/40'
                   : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#94A3B8] dark:border-[#334155] dark:bg-[#0B1120] dark:hover:border-[#475569]'
               }`}
             >
               <input
                 ref={fileInputRef}
                 type="file"
+                multiple
                 accept="video/*,audio/*,.mp4,.mov,.mkv,.webm,.mp3,.wav,.m4a,.ogg,.flac,.aac"
                 className="hidden"
-                onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
+                onChange={(e) => handleFilesPick(e.target.files)}
               />
-              <Upload className="mb-2.5 h-5 w-5 text-[#475569] dark:text-[#94A3B8]" />
+              <Upload
+                className={`mb-2.5 h-5 w-5 transition-colors ${
+                  dragActive
+                    ? 'sn-drop-arrow-float text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'text-[#475569] dark:text-[#94A3B8]'
+                }`}
+              />
               <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                Drop a video or audio file here, or click to browse
+                Drop one or more video/audio files, or click to browse
               </p>
               <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                MP4, MOV, MKV, WebM, TS, MP3, WAV, FLAC, OGG, M4A · up to 512 MB
+                Batch upload supported · MP4, MOV, MKV, WebM, MP3, WAV, FLAC, OGG, M4A · up to 512 MB each
               </p>
             </div>
-          ) : (
+          ) : mode === 'record' ? (
             <div className="mb-5 flex flex-col items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-6 py-7 text-center dark:border-[#1E293B] dark:bg-[#0B1120]">
+              {recording && (
+                <div className="mb-2.5 flex items-center gap-2">
+                  <AudioEqualizer bars={7} size="md" tone="danger" />
+                </div>
+              )}
               <p className="font-mono text-2xl font-medium text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
                 {formatDuration(recordSeconds)}
               </p>
@@ -321,102 +442,228 @@ export function UploadMediaDrawer({
                 )}
               </div>
             </div>
-          )}
+          ) : (
+            <div className="mb-5 space-y-3">
+              <div
+                onClick={() => subtitleInputRef.current?.click()}
+                className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-6 py-6 text-center transition-colors hover:border-[#94A3B8] dark:border-[#334155] dark:bg-[#0B1120] dark:hover:border-[#475569]"
+              >
+                <input
+                  ref={subtitleInputRef}
+                  type="file"
+                  accept=".srt,.vtt,text/vtt,application/x-subrip"
+                  className="hidden"
+                  onChange={(e) => {
+                    setSubtitleImportFile(e.target.files?.[0] ?? null);
+                    e.target.value = '';
+                  }}
+                />
+                <FileText className="mb-2 h-5 w-5 text-[#2563EB] dark:text-[#60A5FA]" />
+                <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                  {subtitleImportFile ? subtitleImportFile.name : 'Choose an existing .SRT or .VTT file'}
+                </p>
+                <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  {subtitleImportFile
+                    ? `${formatBytes(subtitleImportFile.size)} · Ready to import without re-transcribing`
+                    : 'Imports directly into the Cue Editor & Style Studio (max 5 MB)'}
+                </p>
+              </div>
 
-          {selectedFile && (
-            <div className="mb-5 flex items-center justify-between gap-3 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2.5 dark:border-[#1E293B] dark:bg-[#1E293B]/60">
-              <div className="flex min-w-0 items-center gap-2.5">
-                {isVideoFile ? (
-                  <FileVideo className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
-                ) : (
-                  <FileAudio className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
-                )}
+              <div className="flex items-center justify-between gap-3 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2.5 dark:border-[#1E293B] dark:bg-[#1E293B]/60">
+                <input
+                  ref={companionVideoInputRef}
+                  type="file"
+                  accept="video/*,.mp4,.mov,.mkv,.webm,.m4v"
+                  className="hidden"
+                  onChange={(e) => {
+                    setCompanionVideoFile(e.target.files?.[0] ?? null);
+                    e.target.value = '';
+                  }}
+                />
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                    {selectedFile.name}
+                  <p className="text-xs font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    Optional companion video
                   </p>
-                  <p className="font-mono text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
-                    {formatBytes(selectedFile.size)} · {isVideoFile ? 'Video' : 'Audio'}
+                  <p className="truncate text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    {companionVideoFile
+                      ? `${companionVideoFile.name} (${formatBytes(companionVideoFile.size)})`
+                      : 'Attach a video to enable synced preview & burned MP4 export'}
                   </p>
                 </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {companionVideoFile && (
+                    <button
+                      type="button"
+                      onClick={() => setCompanionVideoFile(null)}
+                      className="text-xs font-medium text-[#64748B] hover:text-[#DC2626] dark:text-[#94A3B8]"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => companionVideoInputRef.current?.click()}
+                    className="rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#CBD5E1]"
+                  >
+                    {companionVideoFile ? 'Change' : 'Attach'}
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedFile(null);
-                  if (fileInputRef.current) {
-                    fileInputRef.current.value = '';
-                  }
-                }}
-                className="text-xs font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
-              >
-                Remove
-              </button>
             </div>
           )}
 
-          {/* Model & Language */}
-          <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="upload-model"
-                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
-              >
-                Local Whisper Model
-              </label>
-              <select
-                id="upload-model"
-                value={model}
-                onChange={(e) => setModel(e.target.value as WhisperModelId)}
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
-              >
-                {(() => {
-                  const allModels = getAllModelDefinitions(settings?.customModels);
-                  const standard = allModels.filter((m) => m.tier === 'standard');
-                  const highScale = allModels.filter((m) => m.tier !== 'standard');
+          {mode !== 'import' && selectedFiles.length > 0 && (
+            <div className="mb-5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+                  Queued files ({selectedFiles.length})
+                </span>
+                {selectedFiles.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFiles([])}
+                    className="text-[11px] font-medium text-[#64748B] hover:text-[#DC2626] dark:text-[#94A3B8]"
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+              <div className="max-h-40 divide-y divide-[#E2E8F0] overflow-y-auto rounded-md border border-[#E2E8F0] bg-[#FFFFFF] dark:divide-[#1E293B] dark:border-[#1E293B] dark:bg-[#1E293B]/60">
+                {selectedFiles.map((file, idx) => {
+                  const isVid = isVideoName(file);
                   return (
-                    <>
-                      <optgroup label="Standard (Fast & Balanced)">
-                        {standard.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.shortLabel} (~{m.approxSizeMb} MB)
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="High-Scale & Custom ONNX">
-                        {highScale.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM)
-                          </option>
-                        ))}
-                      </optgroup>
-                    </>
+                    <div
+                      key={`${file.name}-${file.size}-${file.lastModified}`}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {isVid ? (
+                          <FileVideo className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
+                        ) : (
+                          <FileAudio className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                            {file.name}
+                          </p>
+                          <p className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                            {formatBytes(file.size)} · {isVid ? 'Video' : 'Audio'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeSelectedFile(idx)}
+                        disabled={uploading}
+                        aria-label={`Remove ${file.name}`}
+                        className="rounded p-1 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#DC2626] disabled:opacity-40 dark:text-[#94A3B8] dark:hover:bg-[#334155]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   );
-                })()}
-              </select>
+                })}
+              </div>
             </div>
+          )}
 
-            <div>
-              <label
-                htmlFor="upload-lang"
-                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
-              >
-                Spoken Language
-              </label>
-              <select
-                id="upload-lang"
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
-              >
-                {SUPPORTED_LANGUAGES.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          {mode !== 'import' && (
+            <>
+              {/* Model & Language */}
+              <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="upload-model"
+                    className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                  >
+                    Local Whisper Model
+                  </label>
+                  <select
+                    id="upload-model"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value as WhisperModelId)}
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                  >
+                    {(() => {
+                      const allModels = getAllModelDefinitions(settings?.customModels);
+                      const standard = allModels.filter((m) => m.tier === 'standard');
+                      const highScale = allModels.filter((m) => m.tier !== 'standard');
+                      return (
+                        <>
+                          <optgroup label="Standard (Fast & Balanced)">
+                            {standard.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.shortLabel} (~{m.approxSizeMb} MB)
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="High-Scale & Custom ONNX">
+                            {highScale.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.shortLabel} (~{m.approxSizeMb} MB · {m.minRamGb} GB RAM)
+                              </option>
+                            ))}
+                          </optgroup>
+                        </>
+                      );
+                    })()}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="upload-lang"
+                    className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                  >
+                    Spoken Language
+                  </label>
+                  <select
+                    id="upload-lang"
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value)}
+                    className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                  >
+                    {SUPPORTED_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Whisper Task: Transcribe vs Translate to English */}
+              <div className="mb-5">
+                <span className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+                  Whisper Task
+                </span>
+                <div className="grid grid-cols-2 gap-1 rounded-md bg-[#F1F5F9] p-1 dark:bg-[#1E293B]">
+                  <button
+                    type="button"
+                    onClick={() => setTask('transcribe')}
+                    className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+                      task === 'transcribe'
+                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-[#F8FAFC]'
+                        : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    Transcribe (Original)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTask('translate')}
+                    className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+                      task === 'translate'
+                        ? 'bg-[#FFFFFF] text-[#2563EB] shadow-xs dark:bg-[#0F172A] dark:text-[#60A5FA]'
+                        : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    Translate to English
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Subtitle Style Preset */}
           <div className="mb-5">
@@ -448,6 +695,61 @@ export function UploadMediaDrawer({
               ))}
             </select>
           </div>
+
+          {mode !== 'import' && (
+            /* Speech Audio Conditioning */
+            <div className="mb-5 flex items-center justify-between gap-4 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 dark:border-[#1E293B] dark:bg-[#0B1120]">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                  Speech Audio Conditioning
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  Applies highpass, lowpass, and loudness normalization for clearer speech detection. Turn off for clean studio audio or music.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enhanceSpeech}
+                aria-label="Toggle speech audio conditioning"
+                onClick={() => setEnhanceSpeech((v) => !v)}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                  enhanceSpeech ? 'bg-[#2563EB]' : 'bg-[#CBD5E1] dark:bg-[#334155]'
+                }`}
+              >
+                <span
+                  className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                    enhanceSpeech ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+
+          {mode !== 'import' && (
+            <div className="mb-5">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="upload-initial-prompt"
+                  className="text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
+                  Custom Vocabulary / Whisper Prompt (Optional)
+                </label>
+                <span className="font-mono text-[10px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                  {initialPrompt.length}/400
+                </span>
+              </div>
+              <textarea
+                id="upload-initial-prompt"
+                rows={2}
+                maxLength={400}
+                value={initialPrompt}
+                onChange={(e) => setInitialPrompt(e.target.value)}
+                placeholder="Names, brands, or jargon to guide transcription (e.g. SubNest, FFmpeg, Kubernetes, Dr. Okafor)"
+                className="w-full resize-none rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+              />
+            </div>
+          )}
 
           {/* Formats */}
           <div className="mb-6">
@@ -490,13 +792,13 @@ export function UploadMediaDrawer({
 
           {uploading && (
             <div className="mb-4">
-              <div className="mb-1.5 flex items-center justify-between text-xs text-[#475569] dark:text-[#CBD5E1]">
-                <span>Uploading to local worker queue...</span>
-                <span className="font-mono tabular-nums">{uploadProgress}%</span>
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-[#475569] dark:text-[#CBD5E1]">
+                <span className="truncate">{uploadBatchStatus ?? 'Uploading to local worker queue...'}</span>
+                <span className="shrink-0 font-mono tabular-nums">{uploadProgress}%</span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
                 <div
-                  className="h-full bg-[#2563EB] transition-[width] duration-150 dark:bg-[#3B82F6]"
+                  className="sn-progress-bar h-full rounded-full bg-[#2563EB] transition-[width] duration-150 dark:bg-[#3B82F6]"
                   style={{ width: `${uploadProgress}%` }}
                 />
               </div>
@@ -516,10 +818,18 @@ export function UploadMediaDrawer({
             </button>
             <button
               type="submit"
-              disabled={!selectedFile || uploading || recording}
+              disabled={!canSubmit}
               className="min-h-[42px] flex-1 whitespace-nowrap rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 sm:flex-initial dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
-              {uploading ? 'Uploading...' : 'Start Local Transcription'}
+              {uploading
+                ? 'Uploading...'
+                : mode === 'import'
+                  ? 'Import Subtitles'
+                  : selectedFiles.length > 1
+                    ? `Enqueue ${selectedFiles.length} Files`
+                    : task === 'translate'
+                      ? 'Translate to English'
+                      : 'Start Local Transcription'}
             </button>
           </div>
         </form>

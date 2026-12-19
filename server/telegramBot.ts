@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
+import { createWriteStream, openAsBlob } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import {
   FORMAT_META,
   SUPPORTED_LANGUAGES,
@@ -22,7 +26,12 @@ import {
   type SubtitleStylePresetId,
 } from '../src/shared/subtitleStyles.ts';
 import { getAllModelDefinitions, getModelLabel } from '../src/shared/whisperModels.ts';
-import { assertPathInside, sanitizeFileName, UPLOADS_DIR } from './storage.ts';
+import {
+  assertPathInside,
+  normalizeTelegramApiBaseUrl,
+  sanitizeFileName,
+  UPLOADS_DIR,
+} from './storage.ts';
 import { isRegisteredWhisperModel } from './whisperEngine.ts';
 import {
   buildFormatCard,
@@ -43,8 +52,9 @@ import {
   type TelegramPresetId,
 } from './telegramUi.ts';
 
-const TELEGRAM_API_BASE = 'https://api.telegram.org';
-const MAX_BOT_API_BYTES = 20 * 1024 * 1024; // Standard Telegram Bot API 20 MB download limit
+const OFFICIAL_TELEGRAM_API_BASE = 'https://api.telegram.org';
+const OFFICIAL_MAX_BOT_API_BYTES = 20 * 1024 * 1024; // Standard Telegram Bot API 20 MB limit
+const LOCAL_MAX_BOT_API_BYTES = 2000 * 1024 * 1024; // Self-hosted Local Bot API ~2 GB limit
 
 interface TelegramUser {
   id: number;
@@ -99,6 +109,7 @@ export interface TelegramBotHooks {
     localFilePath: string;
     model: WhisperModelId;
     language: string;
+    task?: 'transcribe' | 'translate';
     requestedFormats: SubtitleFormat[];
     subtitleStyle?: SubtitleStyle;
     statusMessageId?: number;
@@ -160,11 +171,48 @@ export class TelegramBotService {
     return safe;
   }
 
+  private getApiBaseUrl(): string {
+    const envRaw = process.env.TELEGRAM_API_BASE_URL;
+    if (typeof envRaw === 'string' && envRaw.trim()) {
+      try {
+        const normalized = normalizeTelegramApiBaseUrl(envRaw);
+        if (normalized) return normalized;
+      } catch {
+        // Fall through to saved settings or official endpoint
+      }
+    }
+    const configured = this.hooks.getSettings().telegramApiBaseUrl;
+    if (configured) {
+      try {
+        const normalized = normalizeTelegramApiBaseUrl(configured);
+        if (normalized) return normalized;
+      } catch {
+        // Fall through to official endpoint
+      }
+    }
+    return OFFICIAL_TELEGRAM_API_BASE;
+  }
+
+  private isLocalBotApi(): boolean {
+    return this.getApiBaseUrl() !== OFFICIAL_TELEGRAM_API_BASE;
+  }
+
+  private getMaxFileBytes(): number {
+    return this.isLocalBotApi() ? LOCAL_MAX_BOT_API_BYTES : OFFICIAL_MAX_BOT_API_BYTES;
+  }
+
+  private getMaxFileMb(): number {
+    return this.isLocalBotApi() ? 2000 : 20;
+  }
+
   public getStatus(): BotStatus {
+    const local = this.isLocalBotApi();
     return {
       ...this.status,
       tokenConfigured: Boolean(this.getToken()),
       activeChatsCount: this.seenChats.size,
+      botApiMode: local ? 'local' : 'official',
+      botMaxFileMb: local ? 2000 : 20,
     };
   }
 
@@ -198,7 +246,8 @@ export class TelegramBotService {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
-    const res = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
+    const baseUrl = this.getApiBaseUrl();
+    const res = await fetch(`${baseUrl}/bot${token}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
@@ -263,8 +312,17 @@ export class TelegramBotService {
     const token = this.getToken();
     if (!token) throw new Error('TELEGRAM_BOT_TOKEN is not configured');
 
-    const buffer = await fs.readFile(filePath);
+    const stat = await fs.stat(filePath);
+    const maxBytes = this.getMaxFileBytes();
+    if (stat.size > maxBytes) {
+      throw new Error(
+        `Output file (${Math.round(stat.size / (1024 * 1024))} MB) exceeds Telegram Bot API ${this.getMaxFileMb()} MB upload limit`,
+      );
+    }
+
     const method = kind === 'video' ? 'sendVideo' : 'sendDocument';
+    const baseUrl = this.getApiBaseUrl();
+    const uploadTimeoutMs = this.isLocalBotApi() ? 300_000 : 120_000;
 
     let lastErr: Error | null = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -275,13 +333,14 @@ export class TelegramBotService {
           form.append('caption', caption);
         }
 
-        const blob = new Blob([buffer]);
+        // Stream file from disk without buffering multi-hundred-MB videos into RAM
+        const blob = await openAsBlob(filePath);
         form.append(kind === 'video' ? 'video' : 'document', blob, fileName);
 
-        const res = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
+        const res = await fetch(`${baseUrl}/bot${token}/${method}`, {
           method: 'POST',
           body: form,
-          signal: AbortSignal.timeout(120_000),
+          signal: AbortSignal.timeout(uploadTimeoutMs),
         });
         const data = await this.parseTelegramJson<unknown>(res, method);
         if (!res.ok || !data.ok) {
@@ -463,7 +522,12 @@ export class TelegramBotService {
       );
     }
     if (target === 'help') {
-      return buildHelpCard(settings.autoDeleteSourceMedia, settings.maxDurationMinutes);
+      return buildHelpCard(
+        settings.autoDeleteSourceMedia,
+        settings.maxDurationMinutes,
+        this.getMaxFileMb(),
+        settings.telegramDailyLimitPerChat,
+      );
     }
     return null;
   }
@@ -629,6 +693,20 @@ export class TelegramBotService {
       }));
       await answerCallback(`Language: ${match.label}`);
       const card = buildModelCard(updated, settings.customModels, 'languages');
+      await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
+      return;
+    }
+
+    // 7b. Toggle Whisper task (Transcribe <-> Translate to English)
+    if (data === 'task:toggle') {
+      const updated = this.hooks.updateChatPreferences(chatId, (prev) => ({
+        ...prev,
+        task: prev.task === 'translate' ? 'transcribe' : 'translate',
+      }));
+      await answerCallback(
+        updated.task === 'translate' ? 'Task: Translate to English' : 'Task: Transcribe original language',
+      );
+      const card = buildModelCard(updated, settings.customModels, 'models');
       await this.editMessage(chatId, messageId, card.text, card.replyMarkup);
       return;
     }
@@ -1027,7 +1105,12 @@ export class TelegramBotService {
     }
 
     if (command === 'help') {
-      const card = buildHelpCard(settings.autoDeleteSourceMedia, settings.maxDurationMinutes);
+      const card = buildHelpCard(
+        settings.autoDeleteSourceMedia,
+        settings.maxDurationMinutes,
+        this.getMaxFileMb(),
+        settings.telegramDailyLimitPerChat,
+      );
       await this.sendMessage(chatId, card.text, card.replyMarkup);
       return;
     }
@@ -1095,10 +1178,16 @@ export class TelegramBotService {
       return;
     }
 
-    if (media.fileSizeBytes > MAX_BOT_API_BYTES) {
+    const maxBytes = this.getMaxFileBytes();
+    const maxMb = this.getMaxFileMb();
+    const isLocal = this.isLocalBotApi();
+
+    if (media.fileSizeBytes > maxBytes) {
       await this.sendMessage(
         chatId,
-        '<b>File Too Large</b>\nThis file exceeds Telegram Bot API\'s <code>20 MB</code> download limit. Please compress the video, send just the audio track, or upload up to <code>512 MB</code> via the SubNest web console.',
+        isLocal
+          ? `<b>File Too Large</b>\nThis file exceeds the Local Bot API <code>${maxMb} MB</code> limit. Please compress the video or upload via the SubNest web console.`
+          : '<b>File Too Large</b>\nThis file exceeds Telegram Bot API\'s <code>20 MB</code> download limit. Configure a self-hosted <b>Local Bot API URL</b> in Bot Setup for up to <code>2 GB</code> files, send just the audio track, or upload via the SubNest web console.',
         { inline_keyboard: [[{ text: 'Help & Limits', callback_data: 'open:help' }]] },
       );
       return;
@@ -1111,7 +1200,7 @@ export class TelegramBotService {
 
     const statusMsgId = await this.sendMessage(
       chatId,
-      `<b>Downloading Media</b>\n<code>${escapeHtml(media.fileName)}</code>\n<i>Fetching file from Telegram for local Whisper processing...</i>`,
+      `<b>Downloading Media</b>\n<code>${escapeHtml(media.fileName)}</code>\n<i>Fetching file from ${isLocal ? 'Local Bot API' : 'Telegram'} for local Whisper processing...</i>`,
     );
 
     let savedLocalPath: string | null = null;
@@ -1125,37 +1214,56 @@ export class TelegramBotService {
       }
 
       const token = this.getToken();
-      const dlRes = await fetch(`${TELEGRAM_API_BASE}/file/bot${token}/${rawFilePath}`, {
-        signal: AbortSignal.timeout(120_000),
+      const baseUrl = this.getApiBaseUrl();
+      const dlRes = await fetch(`${baseUrl}/file/bot${token}/${rawFilePath}`, {
+        signal: AbortSignal.timeout(isLocal ? 300_000 : 120_000),
       });
       if (!dlRes.ok) {
         throw new Error(`Failed to download media from Telegram (${dlRes.status})`);
       }
 
       const contentLength = Number(dlRes.headers.get('content-length') ?? '0');
-      if (Number.isFinite(contentLength) && contentLength > MAX_BOT_API_BYTES) {
-        throw new Error('Media file exceeds Telegram Bot API 20 MB limit');
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        throw new Error(`Media file exceeds Telegram Bot API ${maxMb} MB limit`);
       }
 
-      const buf = Buffer.from(await dlRes.arrayBuffer());
-      if (buf.byteLength > MAX_BOT_API_BYTES) {
-        throw new Error('Media file exceeds Telegram Bot API 20 MB limit');
+      if (!dlRes.body) {
+        throw new Error('Telegram download response returned an empty body');
       }
+
       const safeName = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${sanitizeFileName(media.fileName)}`;
       const localPath = assertPathInside(UPLOADS_DIR, path.join(UPLOADS_DIR, safeName));
-      await fs.writeFile(localPath, buf);
       savedLocalPath = localPath;
+
+      // Stream response directly to disk to keep RAM flat even on 2 GB Local Bot API videos
+      let receivedBytes = 0;
+      const limitGuard = new Transform({
+        transform(chunk: Buffer, _enc, cb) {
+          receivedBytes += chunk.byteLength;
+          if (receivedBytes > maxBytes) {
+            cb(new Error(`Media file exceeds Telegram Bot API ${maxMb} MB limit`));
+            return;
+          }
+          cb(null, chunk);
+        },
+      });
+      await pipeline(
+        Readable.fromWeb(dlRes.body as unknown as NodeWebReadableStream<Uint8Array>),
+        limitGuard,
+        createWriteStream(localPath),
+      );
 
       const job = this.hooks.enqueueTelegramJob({
         chatId,
         senderName,
         fileName: media.fileName,
         mediaType: media.mediaType,
-        fileSizeBytes: buf.byteLength,
+        fileSizeBytes: receivedBytes,
         durationSec: media.durationSec,
         localFilePath: localPath,
         model: prefs.model,
         language: prefs.language,
+        task: prefs.task ?? settings.defaultTask,
         requestedFormats: prefs.formats,
         subtitleStyle: prefs.subtitleStyle,
         statusMessageId: statusMsgId,

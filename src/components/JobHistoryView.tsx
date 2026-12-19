@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Download, Eye, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Archive, Download, Eye, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react';
 import type { JobRecord } from '../shared/types.ts';
 import { api } from '../lib/api.ts';
 import {
@@ -9,6 +9,7 @@ import {
   statusLabel,
   statusTextColor,
 } from '../lib/formatters.ts';
+import { PipMascot } from './PipMascot.tsx';
 
 interface JobHistoryViewProps {
   jobs: JobRecord[];
@@ -31,6 +32,8 @@ export function JobHistoryView({
   const [query, setQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState<'retry' | 'zip' | 'delete' | null>(null);
 
   const historicalJobs = useMemo(
     () =>
@@ -62,6 +65,99 @@ export function JobHistoryView({
       );
     });
   }, [historicalJobs, filter, query]);
+
+  useEffect(() => {
+    const validIds = new Set(historicalJobs.map((j) => j.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [historicalJobs]);
+
+  const visibleIds = useMemo(() => filtered.map((j) => j.id), [filtered]);
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
+  const someVisibleSelected =
+    visibleIds.some((id) => selectedIds.has(id)) && !allVisibleSelected;
+
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const id of visibleIds) next.delete(id);
+      } else {
+        for (const id of visibleIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleBulkRetry = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || bulkBusy) return;
+    setBulkBusy('retry');
+    try {
+      const res = await api.bulkRetryJobs(authToken, ids);
+      onToast(
+        'success',
+        `Re-queued ${res.retried} job${res.retried === 1 ? '' : 's'}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ''}.`,
+      );
+      setSelectedIds(new Set());
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Bulk retry failed');
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkZip = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || bulkBusy) return;
+    setBulkBusy('zip');
+    try {
+      await api.downloadBulkZip(authToken, ids);
+      onToast('success', `Downloaded ZIP bundle for ${ids.length} job${ids.length === 1 ? '' : 's'}.`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Batch ZIP download failed');
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || bulkBusy) return;
+    setBulkBusy('delete');
+    try {
+      const res = await api.bulkDeleteJobs(authToken, ids);
+      onToast('info', `Deleted ${res.removed} job${res.removed === 1 ? '' : 's'}.`);
+      setSelectedIds(new Set());
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Bulk delete failed');
+    } finally {
+      setBulkBusy(null);
+    }
+  };
 
   const handleQuickDownloadSrt = async (job: JobRecord) => {
     const srtOut = job.outputs.find((o) => o.format === 'srt') ?? job.outputs[0];
@@ -159,9 +255,61 @@ export function JobHistoryView({
         </button>
       </div>
 
+      {/* Contextual Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="sn-banner-in flex flex-wrap items-center justify-between gap-2.5 border-b border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2.5 sm:px-5 dark:border-[#1E3A8A] dark:bg-[#1E3A5F]/50">
+          <div className="flex items-center gap-2 text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD]">
+            <span className="font-mono tabular-nums">{selectedIds.size}</span>
+            <span>selected</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="ml-1 inline-flex items-center gap-0.5 text-[11px] font-medium text-[#475569] hover:text-[#0F172A] dark:text-[#CBD5E1] dark:hover:text-[#FFFFFF]"
+            >
+              <X className="h-3 w-3" />
+              Clear
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleBulkRetry()}
+              disabled={bulkBusy !== null}
+              className="inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F1F5F9] dark:hover:bg-[#1E293B]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              {bulkBusy === 'retry' ? 'Retrying...' : 'Retry Selected'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBulkZip()}
+              disabled={bulkBusy !== null}
+              className="inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F1F5F9] dark:hover:bg-[#1E293B]"
+            >
+              <Archive className="h-3 w-3" />
+              {bulkBusy === 'zip' ? 'Zipping...' : 'Download ZIP'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBulkDelete()}
+              disabled={bulkBusy !== null}
+              className="inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-md border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#B91C1C] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 sm:min-h-0 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
+            >
+              <Trash2 className="h-3 w-3" />
+              {bulkBusy === 'delete' ? 'Deleting...' : 'Delete Selected'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Cards (Mobile), Table (Tablet/Desktop), or Empty State */}
       {filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center px-4 py-14 text-center sm:px-6">
+          <PipMascot
+            mood={historicalJobs.length === 0 ? 'sleepy' : 'idle'}
+            size="md"
+            className="mb-2.5"
+          />
           <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
             {historicalJobs.length === 0 ? 'No transcription history yet' : 'No matching jobs'}
           </p>
@@ -184,17 +332,44 @@ export function JobHistoryView({
       ) : (
         <>
           {/* Mobile Stacked Job Cards (< 768px) */}
+          <div className="flex items-center gap-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2 text-xs text-[#475569] md:hidden dark:border-[#1E293B] dark:bg-[#1E293B]/60 dark:text-[#CBD5E1]">
+            <input
+              type="checkbox"
+              checked={allVisibleSelected}
+              ref={(el) => {
+                if (el) el.indeterminate = someVisibleSelected;
+              }}
+              onChange={toggleSelectAllVisible}
+              aria-label="Select all visible jobs"
+              className="h-4 w-4 rounded border-[#CBD5E1] accent-[#2563EB]"
+            />
+            <span>Select all visible ({filtered.length})</span>
+          </div>
           <div className="divide-y divide-[#E2E8F0] md:hidden dark:divide-[#1E293B]">
-            {filtered.map((job) => (
-              <div key={job.id} className="space-y-2.5 px-4 py-3.5 text-xs">
+            {filtered.map((job, idx) => (
+              <div
+                key={job.id}
+                className={`${idx < 8 ? `sn-stagger-${idx} ` : ''}space-y-2.5 px-4 py-3.5 text-xs ${
+                  selectedIds.has(job.id) ? 'bg-[#EFF6FF]/60 dark:bg-[#1E3A5F]/25' : ''
+                }`}
+              >
                 <div className="flex items-start justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onInspectJob(job.id)}
-                    className="min-w-0 flex-1 truncate text-left text-sm font-medium text-[#0F172A] transition-colors hover:text-[#2563EB] dark:text-[#F8FAFC] dark:hover:text-[#60A5FA]"
-                  >
-                    {job.fileName}
-                  </button>
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(job.id)}
+                      onChange={() => toggleSelectId(job.id)}
+                      aria-label={`Select ${job.fileName}`}
+                      className="h-4 w-4 shrink-0 rounded border-[#CBD5E1] accent-[#2563EB]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onInspectJob(job.id)}
+                      className="min-w-0 flex-1 truncate text-left text-sm font-medium text-[#0F172A] transition-colors hover:text-[#2563EB] dark:text-[#F8FAFC] dark:hover:text-[#60A5FA]"
+                    >
+                      {job.fileName}
+                    </button>
+                  </div>
                   <span className={`shrink-0 font-medium ${statusTextColor(job.status)}`}>
                     {statusLabel(job.status)}
                   </span>
@@ -269,7 +444,19 @@ export function JobHistoryView({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] dark:border-[#1E293B] dark:bg-[#1E293B]/60 dark:text-[#94A3B8]">
-                  <th className="px-5 py-2.5 font-medium">Media File</th>
+                  <th className="w-10 py-2.5 pl-5 pr-2">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someVisibleSelected;
+                      }}
+                      onChange={toggleSelectAllVisible}
+                      aria-label="Select all visible jobs"
+                      className="h-4 w-4 rounded border-[#CBD5E1] accent-[#2563EB]"
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 font-medium">Media File</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
                   <th className="px-4 py-2.5 font-medium">Source</th>
                   <th className="px-4 py-2.5 font-medium">Model</th>
@@ -280,12 +467,25 @@ export function JobHistoryView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
-                {filtered.map((job) => (
+                {filtered.map((job, idx) => (
                   <tr
                     key={job.id}
-                    className="transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
+                    className={`${idx < 8 ? `sn-stagger-${idx} ` : ''}transition-colors ${
+                      selectedIds.has(job.id)
+                        ? 'bg-[#EFF6FF]/60 dark:bg-[#1E3A5F]/25'
+                        : 'hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40'
+                    }`}
                   >
-                    <td className="max-w-[260px] px-5 py-2.5">
+                    <td className="py-2.5 pl-5 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(job.id)}
+                        onChange={() => toggleSelectId(job.id)}
+                        aria-label={`Select ${job.fileName}`}
+                        className="h-4 w-4 rounded border-[#CBD5E1] accent-[#2563EB]"
+                      />
+                    </td>
+                    <td className="max-w-[260px] px-3 py-2.5">
                       <button
                         type="button"
                         onClick={() => onInspectJob(job.id)}

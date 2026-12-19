@@ -1,4 +1,4 @@
-import type { SubtitleStyle } from './subtitleStyles.ts';
+import type { CustomStylePreset, SubtitleStyle } from './subtitleStyles.ts';
 import type {
   CustomWhisperModelConfig,
   WhisperModelTier,
@@ -6,11 +6,14 @@ import type {
 } from './whisperModels.ts';
 
 export type {
+  CustomStylePreset,
   SubtitleAlignment,
   SubtitleFontFamily,
+  SubtitleHighlightMode,
   SubtitleStyle,
   SubtitleStylePreset,
   SubtitleStylePresetId,
+  WatermarkPosition,
 } from './subtitleStyles.ts';
 
 export type {
@@ -23,6 +26,12 @@ export type {
 export type SubtitleFormat = 'srt' | 'vtt' | 'ass' | 'txt' | 'json' | 'burned_mp4';
 
 export type WhisperModelId = string;
+
+export type WhisperTask = 'transcribe' | 'translate';
+
+export type VideoExportAspect = 'source' | '16:9' | '9:16' | '1:1';
+
+export type VideoExportQuality = 'high' | 'balanced' | 'compact';
 
 export type JobSource = 'telegram' | 'local_upload';
 
@@ -84,6 +93,9 @@ export interface JobRecord {
   videoWidth?: number | null;
   videoHeight?: number | null;
   subtitleStyle?: SubtitleStyle;
+  enhanceSpeech?: boolean;
+  task?: WhisperTask;
+  initialPrompt?: string;
   segmentCount: number;
   segments?: SubtitleSegment[];
   outputs: JobOutputFile[];
@@ -94,8 +106,11 @@ export interface ChatPreferences {
   formats: SubtitleFormat[];
   model: WhisperModelId;
   language: string;
+  task?: WhisperTask;
   subtitleStyle?: SubtitleStyle;
 }
+
+export type WebhookEventType = 'completed' | 'failed';
 
 export interface BotSettings {
   botEnabled: boolean;
@@ -103,6 +118,7 @@ export interface BotSettings {
   defaultLanguage: string;
   defaultFormats: SubtitleFormat[];
   defaultSubtitleStyle: SubtitleStyle;
+  customStylePresets: CustomStylePreset[];
   customModels: CustomWhisperModelConfig[];
   allowedChatIds: string[];
   autoDeleteSourceMedia: boolean;
@@ -113,6 +129,15 @@ export interface BotSettings {
   maxQueueDepth: number;
   maxQueuedPerChat: number;
   memoryGuardThresholdPct: number;
+  defaultEnhanceSpeech: boolean;
+  defaultTask: WhisperTask;
+  initialPrompt: string;
+  telegramApiBaseUrl: string;
+  retentionDays: number;
+  telegramDailyLimitPerChat: number;
+  webhookUrl: string;
+  webhookEvents: WebhookEventType[];
+  watchFolderEnabled: boolean;
 }
 
 export interface BotStatus {
@@ -123,6 +148,8 @@ export interface BotStatus {
   lastError: string | null;
   lastPollAt: string | null;
   activeChatsCount: number;
+  botApiMode?: 'official' | 'local';
+  botMaxFileMb?: number;
 }
 
 export interface WhisperModelStatus {
@@ -215,7 +242,8 @@ export type WsServerEvent =
   | { type: 'settings:updated'; payload: BotSettings }
   | { type: 'bot:status'; payload: BotStatus }
   | { type: 'diagnostics:updated'; payload: SystemDiagnostics }
-  | { type: 'log:entry'; payload: ActivityLogEntry };
+  | { type: 'log:entry'; payload: ActivityLogEntry }
+  | { type: 'logs:cleared' };
 
 export const SUPPORTED_LANGUAGES: ReadonlyArray<{ code: string; label: string }> = [
   { code: 'auto', label: 'Auto-detect (Multilingual)' },

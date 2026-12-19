@@ -151,7 +151,7 @@ export function buildStartCard(
     'Send any video, audio file, voice note, or video note to transcribe locally with Whisper ONNX + FFmpeg.',
     '',
     `<b>Model:</b> <code>${escapeHtml(modelDisplayName(prefs.model, customModels))}</code>`,
-    `<b>Language:</b> <code>${escapeHtml(languageDisplayName(prefs.language))}</code>`,
+    `<b>Language:</b> <code>${escapeHtml(languageDisplayName(prefs.language))}</code> · <b>Task:</b> <code>${prefs.task === 'translate' ? 'Translate → EN' : 'Transcribe'}</code>`,
     `<b>Outputs:</b> <code>${escapeHtml(formatSummary(prefs.formats))}</code>`,
     `<b>Style:</b> <code>${escapeHtml(stylePresetDisplayName(style))} · ${style.fontSize}px · ${escapeHtml(getAlignmentLabel(style.alignment))}</code>`,
     `<b>Privacy:</b> ${autoDeleteSourceMedia ? 'Auto-delete raw media enabled' : 'Source retention enabled'}`,
@@ -249,7 +249,7 @@ export function buildModelCard(
     '<b>Whisper Engine &amp; Language</b>',
     '',
     `<b>Model:</b> <code>${escapeHtml(modelDisplayName(prefs.model, customModels))}</code> (${escapeHtml(tierHint)})`,
-    `<b>Language:</b> <code>${escapeHtml(languageDisplayName(prefs.language))}</code>`,
+    `<b>Language:</b> <code>${escapeHtml(languageDisplayName(prefs.language))}</code> · <b>Task:</b> <code>${prefs.task === 'translate' ? 'Translate → EN' : 'Transcribe'}</code>`,
     '',
     tab === 'models'
       ? '<i>Tiny/Base prioritize speed · Small, Medium &amp; Large v3 Turbo (★) deliver high-scale accuracy.</i>'
@@ -295,6 +295,12 @@ export function buildModelCard(
     inline_keyboard: [
       tabRow,
       ...bodyRows,
+      [
+        {
+          text: prefs.task === 'translate' ? 'Task: Translate → EN ✓' : 'Task: Transcribe (tap to → EN)',
+          callback_data: 'task:toggle',
+        },
+      ],
       [
         { text: 'Formats', callback_data: 'nav:format' },
         { text: 'Subtitle Style', callback_data: 'nav:style:p' },
@@ -512,15 +518,21 @@ export function buildStatusCard(
 export function buildHelpCard(
   autoDeleteSourceMedia: boolean,
   maxDurationMinutes = 60,
+  maxFileMb = 20,
+  dailyLimitPerChat = 0,
 ): {
   text: string;
   replyMarkup: Record<string, unknown>;
 } {
+  const limitLabel =
+    maxFileMb >= 1000 ? `${Math.round(maxFileMb / 1000)} GB (Local Bot API)` : `${maxFileMb} MB`;
+  const quotaNote =
+    dailyLimitPerChat > 0 ? ` · Daily quota <code>${dailyLimitPerChat}/chat</code>` : '';
   const text = [
     '<b>SubNest Help &amp; Media Limits</b>',
     '',
     '<b>Supported media:</b> MP4, MOV, MKV, WebM, TS, FLV, MP3, WAV, FLAC, M4A, OGG voice notes, and Telegram video notes.',
-    `<b>Limits:</b> Up to <code>20 MB</code> via Telegram Bot API · Max duration <code>${maxDurationMinutes} min</code>.`,
+    `<b>Limits:</b> Up to <code>${limitLabel}</code> via Telegram Bot API · Max duration <code>${maxDurationMinutes} min</code>${quotaNote}.`,
     `<b>Privacy:</b> 100% local on-device Whisper ONNX + FFmpeg. ${autoDeleteSourceMedia ? 'Raw uploads are purged right after processing.' : 'Admins manage source retention.'}`,
     '',
     '<b>Commands:</b>',

@@ -82,11 +82,23 @@ function stripBoundaryWordOverlap(prevText: string, curText: string): string {
   return curText;
 }
 
+const PURE_FILLER_RE = /^(?:um+|uh+|er+|ah+|hmm+|eh+|mm+|hm+)$/i;
+
 function isLikelyHallucination(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return true;
   if (KNOWN_HALLUCINATION_PATTERNS.some((rx) => rx.test(trimmed))) {
     return true;
+  }
+
+  // Detect single-character / elongated token loops (e.g. "Mmmmm...", "Eeeeee", "あああああ...")
+  if (/(.)\1{5,}/u.test(trimmed)) {
+    return true;
+  }
+  const compact = trimmed.replace(/[\s\p{P}\p{S}]+/gu, '');
+  if (compact.length >= 12) {
+    const uniqueChars = new Set(compact.toLowerCase());
+    if (uniqueChars.size <= 2) return true;
   }
 
   // Detect single-character / short-token stuttering loops (e.g. "you you you you you")
@@ -97,15 +109,43 @@ function isLikelyHallucination(text: string): boolean {
     if (tokens.length >= 6 && unique.size <= 2) return true;
   }
 
+  // Detect repeated non-speech hum/filler loops (e.g. "mm mm", "um um")
+  if (tokens.length >= 2 && tokens.every((t) => PURE_FILLER_RE.test(t))) {
+    return true;
+  }
+
   return false;
 }
 
 function collapseDegenerateRepetitions(text: string): string {
-  // Collapse 3+ consecutive repeats of the same 1-3 word phrase (Unicode-aware)
-  return text
-    .replace(/(\b[\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){0,2})(?:\s+\1){2,}\b/giu, '$1')
+  let out = text
+    // Collapse extreme character elongation (e.g. "Mmmmmmmm" -> "M")
+    .replace(/([\p{L}\p{N}])\1{5,}/gu, '$1')
+    // Collapse 3+ consecutive repeats of the same 1-5 word phrase, with optional trailing punctuation
+    .replace(
+      /([\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){0,4}[.,!?;:]*)(?:\s+\1){2,}/giu,
+      '$1',
+    )
     .replace(/\s+/g, ' ')
     .trim();
+
+  // Secondary check: if a short sentence repeats back-to-back 3+ times across the cue, keep it once
+  const sentences = out
+    .split(/(?<=[.!?।。！？])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length >= 3) {
+    const deduped: string[] = [];
+    for (const s of sentences) {
+      const norm = normalizeForComparison(s);
+      const prevNorm = deduped.length > 0 ? normalizeForComparison(deduped[deduped.length - 1]) : '';
+      if (norm && norm === prevNorm) continue;
+      deduped.push(s);
+    }
+    out = deduped.join(' ').trim();
+  }
+
+  return out;
 }
 
 function splitLongCueText(text: string, maxCueChars: number): string[] {
@@ -185,9 +225,10 @@ export function normalizeSegments(
   let cursor = 0;
 
   for (const chunk of rawChunks) {
-    let collapsed = collapseDegenerateRepetitions(
-      (chunk.text ?? '').replace(/\s+/g, ' ').trim(),
-    );
+    const rawTrimmed = (chunk.text ?? '').replace(/\s+/g, ' ').trim();
+    if (!rawTrimmed || isLikelyHallucination(rawTrimmed)) continue;
+
+    let collapsed = collapseDegenerateRepetitions(rawTrimmed);
     if (!collapsed || isLikelyHallucination(collapsed)) continue;
 
     const rawStart = chunk.timestamp?.[0];
@@ -400,7 +441,56 @@ export function formatVtt(segments: SubtitleSegment[], style?: SubtitleStyle): s
 }
 
 function escapeAssDialogueText(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\{/g, '\\{').replace(/\}/g, '\\}');
+  return text
+    .replace(/\r?\n/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\{/g, '\\{')
+    .replace(/\}/g, '\\}');
+}
+
+function buildKaraokeDialogueLines(
+  wrappedLines: string[],
+  durationSec: number,
+): string {
+  const totalCs = Math.max(10, Math.round(Math.max(0.1, durationSec) * 100));
+  const tokenizedLines = wrappedLines.map((line) => line.split(/\s+/).filter(Boolean));
+  const allWords = tokenizedLines.flat();
+  if (allWords.length === 0) return '';
+
+  const totalWeight = allWords.reduce((sum, w) => sum + Math.max(2, w.length), 0);
+  let remainingCs = totalCs;
+  let globalIdx = 0;
+
+  return tokenizedLines
+    .map((words) =>
+      words
+        .map((word) => {
+          globalIdx += 1;
+          const isLast = globalIdx === allWords.length;
+          const share = isLast
+            ? Math.max(1, remainingCs)
+            : Math.max(1, Math.round((Math.max(2, word.length) / totalWeight) * totalCs));
+          const cs = isLast ? share : Math.min(Math.max(1, remainingCs - (allWords.length - globalIdx)), share);
+          remainingCs -= cs;
+          return `{\\kf${cs}}${escapeAssDialogueText(word)}`;
+        })
+        .join(' '),
+    )
+    .join('\\N');
+}
+
+function watermarkPositionToAlignment(pos: SubtitleStyle['watermarkPosition']): number {
+  switch (pos) {
+    case 'tl':
+      return 7;
+    case 'bl':
+      return 1;
+    case 'br':
+      return 3;
+    case 'tr':
+    default:
+      return 9;
+  }
 }
 
 export function formatAss(
@@ -426,8 +516,12 @@ export function formatAss(
       ? 0
       : Number((s.shadowDepth * (playResY / 720)).toFixed(1));
 
-  const primaryColour = hexToAssColor(s.textColor, 100);
-  const secondaryColour = primaryColour;
+  const isKaraoke = s.highlightMode === 'karaoke';
+  // In ASS karaoke (\kf), SecondaryColour renders before sweep and PrimaryColour fills as highlighted
+  const primaryColour = isKaraoke
+    ? hexToAssColor(s.highlightColor ?? '#FDE047', 100)
+    : hexToAssColor(s.textColor, 100);
+  const secondaryColour = isKaraoke ? hexToAssColor(s.textColor, 100) : primaryColour;
   // In ASS BorderStyle=3 (opaque box), OutlineColour paints the box fill and BackColour is shadow
   const outlineColour =
     s.backgroundMode === 'box'
@@ -444,6 +538,24 @@ export function formatAss(
   const marginV = Math.round(s.marginV * (playResY / 1080));
   const marginH = Math.round(s.marginH * (playResX / 1920));
 
+  const styles = [
+    `Style: Default,${s.fontFamily},${assFontSize},${primaryColour},${secondaryColour},${outlineColour},${backColour},${boldFlag},${italicFlag},0,0,100,100,0,0,${borderStyle},${assOutline},${assShadow},${s.alignment},${marginH},${marginH},${marginV},1`,
+  ];
+
+  const watermarkText = (s.watermarkText ?? '').trim();
+  if (watermarkText) {
+    const wmSize = Math.max(14, Math.round(assFontSize * 0.56));
+    const wmOpacity = s.watermarkOpacity ?? 65;
+    const wmPrimary = hexToAssColor('#FFFFFF', wmOpacity);
+    const wmOutline = hexToAssColor('#000000', Math.round(wmOpacity * 0.72));
+    const wmAlign = watermarkPositionToAlignment(s.watermarkPosition);
+    const wmMarginV = Math.max(16, Math.round(28 * (playResY / 1080)));
+    const wmMarginH = Math.max(18, Math.round(32 * (playResX / 1920)));
+    styles.push(
+      `Style: Watermark,${s.fontFamily},${wmSize},${wmPrimary},${wmPrimary},${wmOutline},${wmOutline},-1,0,0,0,100,100,0,0,1,1.5,1,${wmAlign},${wmMarginH},${wmMarginH},${wmMarginV},1`,
+    );
+  }
+
   const header = [
     '[Script Info]',
     'Title: SubNest Generated Subtitles',
@@ -455,7 +567,7 @@ export function formatAss(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,${s.fontFamily},${assFontSize},${primaryColour},${secondaryColour},${outlineColour},${backColour},${boldFlag},${italicFlag},0,0,100,100,0,0,${borderStyle},${assOutline},${assShadow},${s.alignment},${marginH},${marginH},${marginV},1`,
+    ...styles,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -465,9 +577,19 @@ export function formatAss(
     segments.length === 0
       ? ['Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,[No speech detected]']
       : segments.map((seg) => {
-          const lines = getWrappedLines(seg.text, s).map(escapeAssDialogueText).join('\\N');
-          return `Dialogue: 0,${formatAssTimestamp(seg.start)},${formatAssTimestamp(seg.end)},Default,,0,0,0,,${lines}`;
+          const wrapped = getWrappedLines(seg.text, s);
+          const payload = isKaraoke
+            ? buildKaraokeDialogueLines(wrapped, Math.max(0.1, seg.end - seg.start))
+            : wrapped.map(escapeAssDialogueText).join('\\N');
+          return `Dialogue: 0,${formatAssTimestamp(seg.start)},${formatAssTimestamp(seg.end)},Default,,0,0,0,,${payload}`;
         });
+
+  if (watermarkText) {
+    const endSec = segments.length > 0 ? Math.max(2, segments[segments.length - 1].end) : 10;
+    events.push(
+      `Dialogue: 1,0:00:00.00,${formatAssTimestamp(endSec)},Watermark,,0,0,0,,${escapeAssDialogueText(watermarkText)}`,
+    );
+  }
 
   return [...header, ...events].join('\n') + '\n';
 }

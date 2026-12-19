@@ -15,6 +15,10 @@ export type SubtitleStylePresetId =
 
 export type SubtitleAlignment = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
+export type SubtitleHighlightMode = 'none' | 'karaoke';
+
+export type WatermarkPosition = 'tl' | 'tr' | 'bl' | 'br';
+
 export interface SubtitleStyle {
   presetId: SubtitleStylePresetId;
   fontFamily: SubtitleFontFamily;
@@ -34,6 +38,17 @@ export interface SubtitleStyle {
   marginH: number;
   maxCharsPerLine: number;
   maxLines: 1 | 2 | 3;
+  highlightMode?: SubtitleHighlightMode;
+  highlightColor?: string;
+  watermarkText?: string;
+  watermarkPosition?: WatermarkPosition;
+  watermarkOpacity?: number;
+}
+
+export interface CustomStylePreset {
+  id: string;
+  name: string;
+  style: SubtitleStyle;
 }
 
 export const SUBTITLE_FONTS: ReadonlyArray<{
@@ -185,12 +200,30 @@ function clampNum(raw: unknown, min: number, max: number, fallback: number): num
 const VALID_FONT_SET = new Set<string>(SUBTITLE_FONTS.map((f) => f.id));
 const VALID_PRESETS = new Set<string>(['classic', 'cinema', 'creator_box', 'minimal', 'custom']);
 
+const VALID_HIGHLIGHT_MODES = new Set<string>(['none', 'karaoke']);
+const VALID_WATERMARK_POSITIONS = new Set<string>(['tl', 'tr', 'bl', 'br']);
+
+function sanitizeWatermarkText(raw: unknown, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  return raw.replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 60);
+}
+
 export function sanitizeSubtitleStyle(
   input: Partial<SubtitleStyle> | null | undefined,
   base: SubtitleStyle = DEFAULT_SUBTITLE_STYLE,
 ): SubtitleStyle {
   if (!input || typeof input !== 'object') {
-    return { ...base };
+    return {
+      ...base,
+      highlightMode: base.highlightMode === 'karaoke' ? 'karaoke' : 'none',
+      highlightColor: sanitizeHexColor(base.highlightColor, '#FDE047'),
+      watermarkText: sanitizeWatermarkText(base.watermarkText, ''),
+      watermarkPosition:
+        base.watermarkPosition && VALID_WATERMARK_POSITIONS.has(base.watermarkPosition)
+          ? base.watermarkPosition
+          : 'tr',
+      watermarkOpacity: clampNum(base.watermarkOpacity, 10, 100, 65),
+    };
   }
 
   const fontFamily =
@@ -205,6 +238,22 @@ export function sanitizeSubtitleStyle(
 
   const rawAlign = clampNum(input.alignment, 1, 9, base.alignment) as SubtitleAlignment;
   const rawMaxLines = clampNum(input.maxLines, 1, 3, base.maxLines) as 1 | 2 | 3;
+
+  const baseHighlightMode: SubtitleHighlightMode =
+    base.highlightMode === 'karaoke' ? 'karaoke' : 'none';
+  const highlightMode: SubtitleHighlightMode =
+    typeof input.highlightMode === 'string' && VALID_HIGHLIGHT_MODES.has(input.highlightMode)
+      ? (input.highlightMode as SubtitleHighlightMode)
+      : baseHighlightMode;
+
+  const baseWatermarkPos: WatermarkPosition =
+    base.watermarkPosition && VALID_WATERMARK_POSITIONS.has(base.watermarkPosition)
+      ? base.watermarkPosition
+      : 'tr';
+  const watermarkPosition: WatermarkPosition =
+    typeof input.watermarkPosition === 'string' && VALID_WATERMARK_POSITIONS.has(input.watermarkPosition)
+      ? (input.watermarkPosition as WatermarkPosition)
+      : baseWatermarkPos;
 
   return {
     presetId,
@@ -228,7 +277,36 @@ export function sanitizeSubtitleStyle(
     marginH: clampNum(input.marginH, 12, 160, base.marginH),
     maxCharsPerLine: clampNum(input.maxCharsPerLine, 24, 64, base.maxCharsPerLine),
     maxLines: rawMaxLines,
+    highlightMode,
+    highlightColor: sanitizeHexColor(input.highlightColor, base.highlightColor ?? '#FDE047'),
+    watermarkText:
+      typeof input.watermarkText === 'string'
+        ? sanitizeWatermarkText(input.watermarkText, '')
+        : sanitizeWatermarkText(base.watermarkText, ''),
+    watermarkPosition,
+    watermarkOpacity: clampNum(input.watermarkOpacity, 10, 100, base.watermarkOpacity ?? 65),
   };
+}
+
+export function sanitizeCustomStylePresets(raw: unknown): CustomStylePreset[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: CustomStylePreset[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<CustomStylePreset>;
+    const rawId = typeof obj.id === 'string' ? obj.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) : '';
+    const rawName = typeof obj.name === 'string' ? obj.name.replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 40) : '';
+    if (!rawId || !rawName || seen.has(rawId)) continue;
+    seen.add(rawId);
+    out.push({
+      id: rawId,
+      name: rawName,
+      style: { ...sanitizeSubtitleStyle(obj.style, DEFAULT_SUBTITLE_STYLE), presetId: 'custom' },
+    });
+    if (out.length >= 24) break;
+  }
+  return out;
 }
 
 /**

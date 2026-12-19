@@ -2,7 +2,7 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { MediaType } from '../src/shared/types.ts';
+import type { MediaType, VideoExportAspect, VideoExportQuality } from '../src/shared/types.ts';
 
 const execFileAsync = promisify(execFile);
 const FFMPEG_BIN = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
@@ -52,6 +52,44 @@ export interface BurnVideoOptions {
   width?: number | null;
   height?: number | null;
   threads?: number;
+  aspectRatio?: VideoExportAspect;
+  quality?: VideoExportQuality;
+}
+
+export function resolveExportDimensions(
+  aspectRatio: VideoExportAspect | undefined,
+  sourceWidth: number | null | undefined,
+  sourceHeight: number | null | undefined,
+): { width: number | null; height: number | null; filterPrefix: string } {
+  if (aspectRatio === '16:9') {
+    return {
+      width: 1920,
+      height: 1080,
+      filterPrefix:
+        'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,',
+    };
+  }
+  if (aspectRatio === '9:16') {
+    return {
+      width: 1080,
+      height: 1920,
+      filterPrefix:
+        'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,',
+    };
+  }
+  if (aspectRatio === '1:1') {
+    return {
+      width: 1080,
+      height: 1080,
+      filterPrefix:
+        'scale=1080:1080:force_original_aspect_ratio=decrease,pad=1080:1080:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,',
+    };
+  }
+  return {
+    width: sourceWidth ?? null,
+    height: sourceHeight ?? null,
+    filterPrefix: '',
+  };
 }
 
 export async function checkMediaTools(): Promise<{
@@ -426,17 +464,6 @@ export async function extractAudioPcm16k(
   }
 }
 
-function escapeFfmpegSubtitlePath(filePath: string): string {
-  return filePath
-    .replace(/\\/g, '/')
-    .replace(/:/g, '\\:')
-    .replace(/'/g, "\\'")
-    .replace(/,/g, '\\,')
-    .replace(/;/g, '\\;')
-    .replace(/\[/g, '\\[')
-    .replace(/\]/g, '\\]');
-}
-
 /**
  * Burns a styled ASS (or fallback SRT) subtitle file directly into a video locally using FFmpeg.
  * Optimized for heavy/long videos with adaptive x264 presets, thread budgeting, universal yuv420p
@@ -453,27 +480,48 @@ export async function burnSubtitlesIntoVideo(
   options?: BurnVideoOptions,
 ): Promise<void> {
   const tmpOutPath = `${outputPath}.${process.pid}.part.mp4`;
+  const resolvedSub = path.resolve(subtitlePath);
+  const resolvedVideo = path.resolve(videoPath);
+  const resolvedOut = path.resolve(outputPath);
+  const resolvedTmpOut = path.resolve(tmpOutPath);
+  const isAss = resolvedSub.toLowerCase().endsWith('.ass');
+  const stageDir = path.dirname(resolvedTmpOut);
+  const stagedSubName = `.subnest_burn_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${isAss ? '.ass' : '.srt'}`;
+  const stagedSubPath = path.join(stageDir, stagedSubName);
 
   try {
+    await fs.copyFile(resolvedSub, stagedSubPath);
+
     await new Promise<void>((resolve, reject) => {
       if (signal?.aborted) {
         reject(new Error('Job canceled'));
         return;
       }
 
-      const resolvedSub = path.resolve(subtitlePath);
-      const escapedSub = escapeFfmpegSubtitlePath(resolvedSub);
-      const isAss = resolvedSub.toLowerCase().endsWith('.ass');
-      const filter = isAss
-        ? `ass='${escapedSub}'`
-        : `subtitles='${escapedSub}':force_style='FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=24'`;
+      const subFilter = isAss
+        ? `ass='${stagedSubName}'`
+        : `subtitles='${stagedSubName}':force_style='FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=24'`;
+
+      const { filterPrefix } = resolveExportDimensions(
+        options?.aspectRatio,
+        options?.width,
+        options?.height,
+      );
+      const filter = `${filterPrefix}${subFilter}`;
 
       const audioArgs =
         options?.audioCodec === 'aac'
           ? ['-c:a', 'copy']
           : ['-c:a', 'aac', '-b:a', '128k'];
 
-      const isHighRes = (options?.width ?? 0) > 1920 || (options?.height ?? 0) > 1080;
+      const crf =
+        options?.quality === 'high' ? '18' : options?.quality === 'compact' ? '28' : '23';
+
+      const isHighRes =
+        (options?.width ?? 0) > 1920 ||
+        (options?.height ?? 0) > 1080 ||
+        options?.aspectRatio === '16:9' ||
+        options?.aspectRatio === '9:16';
       const isLongVideo = (durationSec ?? 0) > 1800;
       const x264Preset = isHighRes || isLongVideo ? 'superfast' : 'veryfast';
       const threads = Math.max(1, options?.threads ?? 2);
@@ -496,7 +544,7 @@ export async function burnSubtitlesIntoVideo(
           '-v',
           'error',
           '-i',
-          videoPath,
+          resolvedVideo,
           '-map',
           '0:v:0',
           '-map',
@@ -508,7 +556,7 @@ export async function burnSubtitlesIntoVideo(
           '-preset',
           x264Preset,
           '-crf',
-          '23',
+          crf,
           '-pix_fmt',
           'yuv420p',
           '-threads',
@@ -520,9 +568,9 @@ export async function burnSubtitlesIntoVideo(
           '+faststart',
           '-progress',
           'pipe:1',
-          tmpOutPath,
+          resolvedTmpOut,
         ],
-        { stdio: ['ignore', 'pipe', 'pipe'], shell: false },
+        { cwd: stageDir, stdio: ['ignore', 'pipe', 'pipe'], shell: false },
       );
 
       let stderrText = '';
@@ -616,9 +664,11 @@ export async function burnSubtitlesIntoVideo(
       });
     });
 
-    await fs.rename(tmpOutPath, outputPath);
+    await fs.rename(resolvedTmpOut, resolvedOut);
   } catch (err) {
-    await fs.unlink(tmpOutPath).catch(() => {});
+    await fs.unlink(resolvedTmpOut).catch(() => {});
     throw err;
+  } finally {
+    await fs.unlink(stagedSubPath).catch(() => {});
   }
 }

@@ -2,8 +2,13 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { env, pipeline } from '@huggingface/transformers';
-import type { SubtitleSegment, WhisperModelId, WhisperModelStatus } from '../src/shared/types.ts';
+import { env, pipeline, Tensor } from '@huggingface/transformers';
+import type {
+  SubtitleSegment,
+  WhisperModelId,
+  WhisperModelStatus,
+  WhisperTask,
+} from '../src/shared/types.ts';
 import {
   BUILTIN_WHISPER_MODELS,
   customConfigToDefinition,
@@ -23,6 +28,14 @@ env.allowRemoteModels = true;
 
 type RawWhisperChunk = { text?: string; timestamp?: [number | null, number | null] };
 
+interface WhisperGenConfigLike {
+  is_multilingual?: boolean | null;
+  decoder_start_token_id?: number | null;
+  no_timestamps_token_id?: number | null;
+  lang_to_id?: Record<string, number> | null;
+  task_to_id?: Record<string, number> | null;
+}
+
 type AsrPipeline = ((
   audio: Float32Array,
   options?: Record<string, unknown>,
@@ -31,6 +44,35 @@ type AsrPipeline = ((
   chunks?: RawWhisperChunk[];
 }>) & {
   dispose?: () => Promise<void> | void;
+  processor?: {
+    (audio: Float32Array): Promise<{ input_features: Tensor }>;
+    feature_extractor?: {
+      config?: {
+        chunk_length?: number;
+        sampling_rate?: number;
+        hop_length?: number;
+      };
+    };
+  };
+  tokenizer?: {
+    convert_tokens_to_ids?: (token: string) => number | undefined;
+    encode?: (text: string, opts?: { add_special_tokens?: boolean }) => number[];
+    _decode_asr?: (
+      sequences: Array<{ tokens: Array<number | bigint>; stride: [number, number, number] }>,
+      options: { time_precision: number; return_timestamps: boolean; force_full_sequences: boolean },
+    ) => [string, { chunks?: RawWhisperChunk[] }];
+  };
+  model?: {
+    config?: {
+      max_source_positions?: number;
+    };
+    generation_config?: WhisperGenConfigLike;
+    forward?: (inputs: {
+      input_features: Tensor;
+      decoder_input_ids: Tensor;
+    }) => Promise<{ logits?: { data?: ArrayLike<number>; dims?: number[] } }>;
+    generate?: (options: Record<string, unknown>) => Promise<Array<{ tolist: () => Array<number | bigint> }>>;
+  };
 };
 
 interface ModelRuntimeState {
@@ -38,6 +80,7 @@ interface ModelRuntimeState {
   loadingPromise: Promise<AsrPipeline> | null;
   loading: boolean;
   inUseCount: number;
+  pendingAcquirers: number;
   lastUsedAt: number;
   downloadProgress: number | null;
   lastError: string | null;
@@ -45,6 +88,16 @@ interface ModelRuntimeState {
 
 const modelRegistry = new Map<string, WhisperModelDefinition>();
 const runtimeState = new Map<string, ModelRuntimeState>();
+const DISK_CACHE_TTL_MS = 10_000;
+const diskCacheStatus = new Map<string, { cached: boolean; checkedAt: number }>();
+
+function invalidateDiskCache(repoId?: string): void {
+  if (repoId) {
+    diskCacheStatus.delete(repoId);
+  } else {
+    diskCacheStatus.clear();
+  }
+}
 
 function ensureRuntimeEntry(id: string): ModelRuntimeState {
   let st = runtimeState.get(id);
@@ -54,6 +107,7 @@ function ensureRuntimeEntry(id: string): ModelRuntimeState {
       loadingPromise: null,
       loading: false,
       inUseCount: 0,
+      pendingAcquirers: 0,
       lastUsedAt: 0,
       downloadProgress: null,
       lastError: null,
@@ -86,9 +140,10 @@ export function syncCustomWhisperModels(customModels: ReadonlyArray<CustomWhispe
   for (const [id, def] of Array.from(modelRegistry.entries())) {
     if (!def.builtIn && !customIds.has(id)) {
       const st = runtimeState.get(id);
-      if (st?.instance && st.inUseCount === 0) {
+      if (st?.instance && st.inUseCount === 0 && st.pendingAcquirers === 0) {
         void disposePipelineSafely(st.instance);
       }
+      invalidateDiskCache(def.repoId);
       modelRegistry.delete(id);
       runtimeState.delete(id);
     }
@@ -101,9 +156,11 @@ export function syncCustomWhisperModels(customModels: ReadonlyArray<CustomWhispe
     modelRegistry.set(def.id, def);
     const st = ensureRuntimeEntry(def.id);
     if (prev && (prev.repoId !== def.repoId || prev.dtype !== def.dtype)) {
-      if (st.instance && st.inUseCount === 0) {
+      if (st.instance && st.inUseCount === 0 && st.pendingAcquirers === 0) {
         void disposePipelineSafely(st.instance);
       }
+      invalidateDiskCache(prev.repoId);
+      invalidateDiskCache(def.repoId);
       st.instance = null;
       st.downloadProgress = null;
       st.lastError = null;
@@ -131,7 +188,7 @@ export async function evictIdleWhisperModels(excludeModelId?: string): Promise<s
   const candidates: Array<{ id: string; st: ModelRuntimeState }> = [];
   for (const [id, st] of runtimeState.entries()) {
     if (id === excludeModelId) continue;
-    if (st.instance && !st.loading && st.inUseCount === 0) {
+    if (st.instance && !st.loading && !st.loadingPromise && st.inUseCount === 0 && st.pendingAcquirers === 0) {
       candidates.push({ id, st });
     }
   }
@@ -149,19 +206,46 @@ export async function evictIdleWhisperModels(excludeModelId?: string): Promise<s
 }
 
 function isModelCachedOnDisk(repoId: string): boolean {
-  const modelDir = path.join(CACHE_DIR, ...repoId.split('/'));
-  try {
-    if (!fs.existsSync(modelDir)) return false;
-    const onnxDir = path.join(modelDir, 'onnx');
-    if (fs.existsSync(onnxDir)) {
-      const files = fs.readdirSync(onnxDir);
-      return files.some((f) => f.endsWith('.onnx'));
-    }
-    const entries = fs.readdirSync(modelDir);
-    return entries.some((f) => f.endsWith('.onnx') || f === 'config.json');
-  } catch {
-    return false;
+  const now = Date.now();
+  const cachedEntry = diskCacheStatus.get(repoId);
+  if (cachedEntry && now - cachedEntry.checkedAt < DISK_CACHE_TTL_MS) {
+    return cachedEntry.cached;
   }
+
+  const modelDir = path.join(CACHE_DIR, ...repoId.split('/'));
+  let cached = false;
+  try {
+    if (fs.existsSync(modelDir)) {
+      const hasNonEmpty = (filePath: string) => {
+        try {
+          return fs.statSync(filePath).size > 0;
+        } catch {
+          return false;
+        }
+      };
+      const hasConfig = hasNonEmpty(path.join(modelDir, 'config.json'));
+      const hasTokenizer = hasNonEmpty(path.join(modelDir, 'tokenizer.json'));
+      const onnxDir = path.join(modelDir, 'onnx');
+      if (hasConfig && hasTokenizer && fs.existsSync(onnxDir)) {
+        const files = fs.readdirSync(onnxDir);
+        const hasEncoder = files.some(
+          (f) => f.includes('encoder') && f.endsWith('.onnx') && hasNonEmpty(path.join(onnxDir, f)),
+        );
+        const hasDecoder = files.some(
+          (f) => f.includes('decoder') && f.endsWith('.onnx') && hasNonEmpty(path.join(onnxDir, f)),
+        );
+        cached = hasEncoder && hasDecoder;
+      } else if (hasConfig && hasTokenizer) {
+        const entries = fs.readdirSync(modelDir);
+        cached = entries.some((f) => f.endsWith('.onnx') && hasNonEmpty(path.join(modelDir, f)));
+      }
+    }
+  } catch {
+    cached = false;
+  }
+
+  diskCacheStatus.set(repoId, { cached, checkedAt: now });
+  return cached;
 }
 
 export function getModelStatuses(): WhisperModelStatus[] {
@@ -281,6 +365,7 @@ export async function ensureWhisperModel(
       st.lastUsedAt = Date.now();
       st.loading = false;
       st.downloadProgress = 100;
+      diskCacheStatus.set(def.repoId, { cached: true, checkedAt: Date.now() });
       onStatusUpdate?.(100, `${def.shortLabel} loaded in local memory`);
       return typedAsr;
     } catch (err) {
@@ -288,6 +373,7 @@ export async function ensureWhisperModel(
       st.loading = false;
       st.downloadProgress = null;
       st.lastError = msg;
+      invalidateDiskCache(def.repoId);
       throw err;
     } finally {
       st.loadingPromise = null;
@@ -298,9 +384,52 @@ export async function ensureWhisperModel(
   return loadPromise;
 }
 
+/**
+ * Atomically acquires a Whisper model pipeline and prevents concurrent eviction
+ * between model load resolution and inference start.
+ */
+export async function acquireWhisperModel(
+  modelId: WhisperModelId,
+  onStatusUpdate?: (progress: number | null, detail: string) => void,
+): Promise<{ transcriber: AsrPipeline; release: () => void }> {
+  if (!modelRegistry.has(modelId)) {
+    throw new Error(`Whisper model "${modelId}" is not registered.`);
+  }
+  const st = ensureRuntimeEntry(modelId);
+  st.pendingAcquirers += 1;
+  try {
+    let transcriber = st.instance;
+    if (!transcriber || st.loading) {
+      transcriber = await ensureWhisperModel(modelId, onStatusUpdate);
+    }
+    st.inUseCount += 1;
+    st.lastUsedAt = Date.now();
+    let released = false;
+    return {
+      transcriber,
+      release: () => {
+        if (released) return;
+        released = true;
+        const cur = runtimeState.get(modelId);
+        if (cur) {
+          cur.inUseCount = Math.max(0, cur.inUseCount - 1);
+          cur.lastUsedAt = Date.now();
+        }
+      },
+    };
+  } finally {
+    const cur = runtimeState.get(modelId);
+    if (cur) {
+      cur.pendingAcquirers = Math.max(0, cur.pendingAcquirers - 1);
+    }
+  }
+}
+
 export interface TranscribeOptions {
   modelId: WhisperModelId;
   language: string;
+  task?: WhisperTask;
+  initialPrompt?: string;
   durationSec: number | null;
   maxCharsPerLine?: number;
   maxLines?: 1 | 2 | 3;
@@ -465,10 +594,11 @@ async function scanPcmFileFrameRms(
   const frameCount = Math.max(1, Math.ceil(totalSamples / frameSize));
   const frameRms = new Float32Array(frameCount);
 
-  // Read multiples of frameSize (~4 MB buffer -> 640 frames per read)
+  // Read multiples of frameSize (~4 MB aligned ArrayBuffer -> 640 frames per read)
   const framesPerRead = 640;
   const readBytes = framesPerRead * frameSize * 4;
-  const ioBuf = Buffer.allocUnsafe(readBytes);
+  const ioArrayBuf = new ArrayBuffer(readBytes);
+  const ioView = new Uint8Array(ioArrayBuf);
 
   let frameIdx = 0;
   let fileOffset = 0;
@@ -476,11 +606,11 @@ async function scanPcmFileFrameRms(
 
   while (fileOffset < maxBytes && frameIdx < frameCount) {
     const toRead = Math.min(readBytes, maxBytes - fileOffset);
-    const { bytesRead } = await handle.read(ioBuf, 0, toRead, fileOffset);
+    const { bytesRead } = await handle.read(ioView, 0, toRead, fileOffset);
     if (bytesRead < 4) break;
 
     const samplesInBuf = Math.floor(bytesRead / 4);
-    const floats = new Float32Array(ioBuf.buffer, ioBuf.byteOffset, samplesInBuf);
+    const floats = new Float32Array(ioArrayBuf, 0, samplesInBuf);
 
     let sampleCursor = 0;
     while (sampleCursor < samplesInBuf && frameIdx < frameCount) {
@@ -534,6 +664,8 @@ interface CheckpointHeader {
   type: 'header';
   modelId: string;
   language: string;
+  task?: string;
+  initialPrompt?: string;
   totalWindows: number;
   totalSamples: number;
 }
@@ -561,6 +693,8 @@ async function loadCheckpointMap(
       header.type !== 'header' ||
       header.modelId !== expected.modelId ||
       header.language !== expected.language ||
+      (header.task ?? 'transcribe') !== (expected.task ?? 'transcribe') ||
+      (header.initialPrompt ?? '') !== (expected.initialPrompt ?? '') ||
       header.totalWindows !== expected.totalWindows ||
       header.totalSamples !== expected.totalSamples
     ) {
@@ -591,12 +725,16 @@ async function initCheckpointFile(
 ): Promise<void> {
   if (!checkpointPath) return;
   try {
-    if (!fs.existsSync(checkpointPath)) {
-      const line: CheckpointHeader = { type: 'header', ...header };
-      await fsp.writeFile(checkpointPath, `${JSON.stringify(line)}\n`, 'utf8');
+    const line: CheckpointHeader = { type: 'header', ...header };
+    await fsp.writeFile(checkpointPath, `${JSON.stringify(line)}\n`, {
+      encoding: 'utf8',
+      flag: 'wx',
+    });
+  } catch (err) {
+    // Ignore EEXIST (existing checkpoint) and non-fatal disk errors
+    if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+      // Non-fatal
     }
-  } catch {
-    // Non-fatal
   }
 }
 
@@ -614,10 +752,151 @@ async function appendCheckpointWindow(
   }
 }
 
+function isModelMultilingual(transcriber: AsrPipeline, modelId: string): boolean {
+  const cfgFlag = transcriber.model?.generation_config?.is_multilingual;
+  if (typeof cfgFlag === 'boolean') return cfgFlag;
+  const def = modelRegistry.get(modelId);
+  const name = `${modelId} ${def?.repoId ?? ''}`.toLowerCase();
+  if (name.includes('.en') || name.includes('distil-')) return false;
+  return true;
+}
+
+/**
+ * Runs a single Whisper encoder + decoder forward pass over the first active
+ * speech slice to detect the spoken language on-device instead of letting
+ * transformers.js silently hard-default `language: 'auto'` to English.
+ */
+async function detectWhisperLanguage(
+  transcriber: AsrPipeline,
+  sampleSlice: Float32Array,
+): Promise<string | null> {
+  const genCfg = transcriber.model?.generation_config;
+  const langToId = genCfg?.lang_to_id;
+  const startTokenId = genCfg?.decoder_start_token_id;
+  if (
+    !transcriber.processor ||
+    !transcriber.model?.forward ||
+    !langToId ||
+    typeof startTokenId !== 'number'
+  ) {
+    return null;
+  }
+
+  try {
+    const trimmed =
+      sampleSlice.length > 16_000 * 15 ? sampleSlice.subarray(0, 16_000 * 15) : sampleSlice;
+    const { input_features } = await transcriber.processor(trimmed);
+    const decoderInputIds = new Tensor('int64', BigInt64Array.from([BigInt(startTokenId)]), [1, 1]);
+    const out = await transcriber.model.forward({
+      input_features,
+      decoder_input_ids: decoderInputIds,
+    });
+    const logits = out.logits?.data;
+    if (!logits) return null;
+
+    let bestLang: string | null = null;
+    let bestLogit = -Infinity;
+    for (const [tokenStr, id] of Object.entries(langToId)) {
+      if (typeof id !== 'number' || id < 0 || id >= logits.length) continue;
+      const val = Number(logits[id]);
+      if (Number.isFinite(val) && val > bestLogit) {
+        bestLogit = val;
+        bestLang = tokenStr.slice(2, -2);
+      }
+    }
+    return bestLang;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds Whisper `<|startofprev|> ...promptTokens... <|startoftranscript|> [<|lang|>, <|task|>]`
+ * decoder input IDs so custom vocabulary prompts actually guide transcription in transformers.js v4.
+ */
+function buildPromptDecoderInputIds(
+  transcriber: AsrPipeline,
+  params: {
+    initialPrompt: string;
+    multilingual: boolean;
+    language: string | null;
+    task: WhisperTask;
+  },
+): number[] | null {
+  const genCfg = transcriber.model?.generation_config;
+  const tok = transcriber.tokenizer;
+  if (
+    !genCfg ||
+    !tok?.convert_tokens_to_ids ||
+    !tok.encode ||
+    !tok._decode_asr ||
+    !transcriber.processor ||
+    !transcriber.model?.generate
+  ) {
+    return null;
+  }
+
+  const sopId = tok.convert_tokens_to_ids('<|startofprev|>');
+  const sotId = genCfg.decoder_start_token_id;
+  if (typeof sopId !== 'number' || sopId < 0 || typeof sotId !== 'number') {
+    return null;
+  }
+
+  const promptIds = tok
+    .encode(params.initialPrompt.trim().slice(0, 400), { add_special_tokens: false })
+    .slice(0, 180);
+  if (promptIds.length === 0) return null;
+
+  const initIds: number[] = [sopId, ...promptIds, sotId];
+  if (params.multilingual) {
+    const langCode = params.language && params.language !== 'auto' ? params.language : 'en';
+    const langId = genCfg.lang_to_id?.[`<|${langCode}|>`];
+    const taskId = genCfg.task_to_id?.[params.task] ?? genCfg.task_to_id?.transcribe;
+    if (typeof langId !== 'number' || typeof taskId !== 'number') {
+      return null;
+    }
+    initIds.push(langId, taskId);
+  }
+
+  return initIds;
+}
+
+function mapRawChunksWithOffset(
+  chunks: RawWhisperChunk[] | undefined,
+  text: string | undefined,
+  windowOffsetSec: number,
+  windowDurationSec: number,
+  totalDuration: number,
+): RawWhisperChunk[] {
+  const out: RawWhisperChunk[] = [];
+  if (Array.isArray(chunks) && chunks.length > 0) {
+    for (const ch of chunks) {
+      const ts0 =
+        typeof ch.timestamp?.[0] === 'number' && Number.isFinite(ch.timestamp[0])
+          ? ch.timestamp[0] + windowOffsetSec
+          : windowOffsetSec;
+      const ts1 =
+        typeof ch.timestamp?.[1] === 'number' && Number.isFinite(ch.timestamp[1])
+          ? ch.timestamp[1] + windowOffsetSec
+          : Math.min(totalDuration, windowOffsetSec + windowDurationSec);
+      out.push({
+        text: ch.text,
+        timestamp: [ts0, ts1],
+      });
+    }
+  } else if (text && text.trim()) {
+    out.push({
+      text: text.trim(),
+      timestamp: [windowOffsetSec, Math.min(totalDuration, windowOffsetSec + windowDurationSec)],
+    });
+  }
+  return out;
+}
+
 /**
  * Executes Whisper inference on a single window slice with resilience for hard tasks:
- * retries once on transient tensor/runtime errors, and if it still fails on a >8s window,
- * automatically bisects the window into two halves so one difficult span never fails a long job.
+ * supports real `<|startofprev|>` prompt conditioning, anti-loop decoding guards,
+ * clean fallback to plain pipeline inference, and automatic bisection on >8s slices.
  */
 async function inferWindowResilient(
   transcriber: AsrPipeline,
@@ -626,6 +905,7 @@ async function inferWindowResilient(
   totalDuration: number,
   sampleRate: number,
   callOptions: Record<string, unknown>,
+  promptDecoderIds: number[] | null,
   signal?: AbortSignal,
   depth = 0,
 ): Promise<RawWhisperChunk[]> {
@@ -634,44 +914,78 @@ async function inferWindowResilient(
   }
 
   const windowDurationSec = slice.length / sampleRate;
-  const runOnce = async (): Promise<RawWhisperChunk[]> => {
-    const result = await transcriber(slice, callOptions);
-    const out: RawWhisperChunk[] = [];
-    if (Array.isArray(result.chunks) && result.chunks.length > 0) {
-      for (const ch of result.chunks) {
-        const ts0 =
-          typeof ch.timestamp?.[0] === 'number'
-            ? ch.timestamp[0] + windowOffsetSec
-            : windowOffsetSec;
-        const ts1 =
-          typeof ch.timestamp?.[1] === 'number'
-            ? ch.timestamp[1] + windowOffsetSec
-            : Math.min(totalDuration, windowOffsetSec + windowDurationSec);
-        out.push({
-          text: ch.text,
-          timestamp: [ts0, ts1],
-        });
-      }
-    } else if (result.text && result.text.trim()) {
-      out.push({
-        text: result.text.trim(),
-        timestamp: [windowOffsetSec, Math.min(totalDuration, windowOffsetSec + windowDurationSec)],
-      });
-    }
-    return out;
+  const runPipelineOnce = async (opts: Record<string, unknown>): Promise<RawWhisperChunk[]> => {
+    const chunkOpts: Record<string, unknown> = {
+      ...opts,
+      // Adaptive windows are <=29s, so skip redundant pipeline re-chunking on short slices
+      chunk_length_s: windowDurationSec > 30 ? 30 : 0,
+      force_full_sequences: false,
+    };
+    const result = await transcriber(slice, chunkOpts);
+    return mapRawChunksWithOffset(
+      result.chunks,
+      result.text,
+      windowOffsetSec,
+      windowDurationSec,
+      totalDuration,
+    );
+  };
+
+  const runPromptedOnce = async (initIds: number[]): Promise<RawWhisperChunk[]> => {
+    const processor = transcriber.processor!;
+    const tokenizer = transcriber.tokenizer!;
+    const model = transcriber.model!;
+    const { input_features } = await processor(slice);
+    const feCfg = processor.feature_extractor?.config;
+    const chunkLen = feCfg?.chunk_length ?? 30;
+    const maxSrc = model.config?.max_source_positions ?? 1500;
+    const timePrecision = chunkLen / maxSrc;
+
+    const generated = await model.generate!({
+      inputs: input_features,
+      decoder_input_ids: initIds,
+      return_timestamps: true,
+      no_repeat_ngram_size: 4,
+      repetition_penalty: 1.05,
+    });
+    const fullTokens = generated[0].tolist().map(Number);
+    // Strip the prompt + init prefix so prompt words never leak into subtitle cues
+    const generatedOnly = fullTokens.slice(initIds.length);
+    const [fullText, optional] = tokenizer._decode_asr!(
+      [{ tokens: generatedOnly, stride: [windowDurationSec, 0, 0] }],
+      {
+        time_precision: timePrecision,
+        return_timestamps: true,
+        force_full_sequences: false,
+      },
+    );
+    return mapRawChunksWithOffset(
+      optional?.chunks,
+      fullText,
+      windowOffsetSec,
+      windowDurationSec,
+      totalDuration,
+    );
   };
 
   try {
-    return await runOnce();
+    if (promptDecoderIds && windowDurationSec <= 30) {
+      return await runPromptedOnce(promptDecoderIds);
+    }
+    return await runPipelineOnce(callOptions);
   } catch (firstErr) {
     if (signal?.aborted) throw new Error('Job canceled');
 
-    // Retry once cleanly on the same slice after yielding to the event loop
+    // Fall back cleanly without prompt conditioning or optional anti-loop kwargs if the model graph rejects them
+    const strippedOpts: Record<string, unknown> = { ...callOptions };
+    delete strippedOpts.no_repeat_ngram_size;
+    delete strippedOpts.repetition_penalty;
+
     await new Promise<void>((resolve) => setTimeout(resolve, 60));
     if (signal?.aborted) throw new Error('Job canceled');
 
     try {
-      return await runOnce();
+      return await runPipelineOnce(strippedOpts);
     } catch (secondErr) {
       if (signal?.aborted) throw new Error('Job canceled');
 
@@ -684,7 +998,8 @@ async function inferWindowResilient(
           windowOffsetSec,
           totalDuration,
           sampleRate,
-          callOptions,
+          strippedOpts,
+          null,
           signal,
           depth + 1,
         );
@@ -694,7 +1009,8 @@ async function inferWindowResilient(
           windowOffsetSec + mid / sampleRate,
           totalDuration,
           sampleRate,
-          callOptions,
+          strippedOpts,
+          null,
           signal,
           depth + 1,
         );
@@ -711,7 +1027,7 @@ async function runWindowedTranscription(params: {
   frameRms: Float32Array;
   readSlice: (startSample: number, endSample: number) => Promise<Float32Array>;
   options: TranscribeOptions;
-}): Promise<{ segments: SubtitleSegment[]; durationSec: number }> {
+}): Promise<{ segments: SubtitleSegment[]; durationSec: number; detectedLanguage: string | null }> {
   const { totalSamples, frameRms, readSlice, options } = params;
   const sampleRate = 16_000;
   const computedDuration = Number((totalSamples / sampleRate).toFixed(2));
@@ -721,10 +1037,8 @@ async function runWindowedTranscription(params: {
     throw new Error('Job canceled');
   }
 
-  const transcriber = await ensureWhisperModel(options.modelId, options.onModelProgress);
+  const { transcriber, release } = await acquireWhisperModel(options.modelId, options.onModelProgress);
   const st = ensureRuntimeEntry(options.modelId);
-  st.inUseCount += 1;
-  st.lastUsedAt = Date.now();
 
   try {
     if (options.signal?.aborted) {
@@ -736,24 +1050,47 @@ async function runWindowedTranscription(params: {
     const totalSpeechWindows = Math.max(1, speechWindows.length);
     const skippedSilenceCount = windows.length - speechWindows.length;
 
+    const multilingual = isModelMultilingual(transcriber, options.modelId);
+    const effectiveTask: WhisperTask = options.task === 'translate' ? 'translate' : 'transcribe';
+    const trimmedPrompt =
+      typeof options.initialPrompt === 'string' ? options.initialPrompt.trim().slice(0, 400) : '';
+
     const ckptMeta = {
       modelId: options.modelId,
       language: options.language,
+      task: effectiveTask,
+      initialPrompt: trimmedPrompt,
       totalWindows: windows.length,
       totalSamples,
     };
     const resumedMap = await loadCheckpointMap(options.checkpointPath, ckptMeta);
     await initCheckpointFile(options.checkpointPath, ckptMeta);
 
-    const callOptions: Record<string, unknown> = {
-      return_timestamps: true,
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      task: 'transcribe',
+    // Resolve language once per job (real on-device detection for multilingual 'auto' mode)
+    let resolvedLanguage: string | null =
+      !multilingual
+        ? 'en'
+        : options.language && options.language !== 'auto'
+          ? options.language
+          : null;
+    let detectedLanguage: string | null = resolvedLanguage;
+    let langDetectAttempted = resolvedLanguage !== null;
+
+    const buildCallOptions = (lang: string | null): Record<string, unknown> => {
+      const opts: Record<string, unknown> = {
+        return_timestamps: true,
+        force_full_sequences: false,
+        no_repeat_ngram_size: 4,
+        repetition_penalty: 1.05,
+      };
+      if (multilingual) {
+        opts.task = effectiveTask;
+        if (lang && lang !== 'auto') {
+          opts.language = lang;
+        }
+      }
+      return opts;
     };
-    if (options.language && options.language !== 'auto') {
-      callOptions.language = options.language;
-    }
 
     const rawChunks: RawWhisperChunk[] = [];
     let processedSpeechIdx = 0;
@@ -793,6 +1130,30 @@ async function runWindowedTranscription(params: {
       const slice = await readSlice(win.startSample, win.endSample);
       const windowOffsetSec = win.startSample / sampleRate;
 
+      // Detect spoken language on the first active speech slice when set to Auto-Detect
+      if (!langDetectAttempted && multilingual && slice.length > 0) {
+        langDetectAttempted = true;
+        options.onTranscribeProgress?.(
+          Math.max(5, basePct),
+          'Detecting spoken language locally...',
+        );
+        const detected = await detectWhisperLanguage(transcriber, slice);
+        if (detected) {
+          resolvedLanguage = detected;
+          detectedLanguage = detected;
+        }
+      }
+
+      const callOptions = buildCallOptions(resolvedLanguage);
+      const promptDecoderIds = trimmedPrompt
+        ? buildPromptDecoderInputIds(transcriber, {
+            initialPrompt: trimmedPrompt,
+            multilingual,
+            language: resolvedLanguage,
+            task: effectiveTask,
+          })
+        : null;
+
       const windowChunks =
         slice.length > 0
           ? await inferWindowResilient(
@@ -802,6 +1163,7 @@ async function runWindowedTranscription(params: {
               totalDuration,
               sampleRate,
               callOptions,
+              promptDecoderIds,
               options.signal,
             )
           : [];
@@ -828,13 +1190,9 @@ async function runWindowedTranscription(params: {
       maxCharsPerLine: options.maxCharsPerLine,
       maxLines: options.maxLines,
     });
-    return { segments, durationSec: totalDuration };
+    return { segments, durationSec: totalDuration, detectedLanguage };
   } finally {
-    const cur = runtimeState.get(options.modelId);
-    if (cur) {
-      cur.inUseCount = Math.max(0, cur.inUseCount - 1);
-      cur.lastUsedAt = Date.now();
-    }
+    release();
   }
 }
 
@@ -847,7 +1205,7 @@ export async function transcribePcmFile(
   pcmPath: string,
   sampleCount: number,
   options: TranscribeOptions,
-): Promise<{ segments: SubtitleSegment[]; durationSec: number }> {
+): Promise<{ segments: SubtitleSegment[]; durationSec: number; detectedLanguage: string | null }> {
   const handle = await fsp.open(pcmPath, 'r');
   try {
     const frameRms = await scanPcmFileFrameRms(handle, sampleCount, 16_000);
@@ -868,7 +1226,7 @@ export async function transcribePcmFile(
 export async function transcribePcm16k(
   pcm16k: Float32Array,
   options: TranscribeOptions,
-): Promise<{ segments: SubtitleSegment[]; durationSec: number }> {
+): Promise<{ segments: SubtitleSegment[]; durationSec: number; detectedLanguage: string | null }> {
   const frameRms = computeInMemoryFrameRms(pcm16k, 16_000);
   return runWindowedTranscription({
     totalSamples: pcm16k.length,

@@ -1,12 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Check, Download, Palette, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  Clock,
+  Copy,
+  Download,
+  Merge,
+  Palette,
+  Play,
+  Plus,
+  Redo2,
+  Replace,
+  RotateCcw,
+  Save,
+  Scissors,
+  Search,
+  Sparkles,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import {
   FORMAT_META,
   type CustomWhisperModelConfig,
   type SubtitleAlignment,
   type SubtitleFormat,
+  type SubtitleSegment,
   type SubtitleStyle,
+  type VideoExportAspect,
+  type VideoExportQuality,
   type WhisperModelId,
+  type WhisperTask,
 } from '../shared/types.ts';
 import {
   DEFAULT_SUBTITLE_STYLE,
@@ -22,10 +47,13 @@ import {
   formatBytes,
   formatCueTimestamp,
   formatDuration,
+  parseCueTimestamp,
   statusLabel,
   statusTextColor,
 } from '../lib/formatters.ts';
 import { SubtitlePreviewCanvas } from './SubtitlePreviewCanvas.tsx';
+import { SyncedMediaPreview } from './SyncedMediaPreview.tsx';
+import { WaveformTimeline, type TimelineCueItem } from './WaveformTimeline.tsx';
 
 interface SubtitleInspectorDrawerProps {
   jobId: string | null;
@@ -39,6 +67,34 @@ interface SubtitleInspectorDrawerProps {
 type InspectorTab = 'cues' | 'srt' | 'vtt' | 'ass' | 'txt' | 'json';
 
 const QUICK_COLORS = ['#FFFFFF', '#FDE047', '#38BDF8', '#4ADE80'];
+
+type CueDraftRow = { uid: string; index: number; startRaw: string; endRaw: string; text: string };
+
+let cueUidSeq = 1;
+function makeCueUid(): string {
+  cueUidSeq += 1;
+  return `cue_${cueUidSeq}`;
+}
+
+function splitTextSmart(text: string): [string, string] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 1) return [text.trim(), text.trim()];
+  const midChar = text.trim().length / 2;
+  let running = 0;
+  let bestSplit = 1;
+  let bestDist = Infinity;
+  for (let i = 0; i < words.length - 1; i += 1) {
+    running += words[i].length + 1;
+    // Slight preference for splitting right after punctuation
+    const punctBonus = /[,;:.!?—-]$/.test(words[i]) ? -6 : 0;
+    const dist = Math.abs(running - midChar) + punctBonus;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestSplit = i + 1;
+    }
+  }
+  return [words.slice(0, bestSplit).join(' '), words.slice(bestSplit).join(' ')];
+}
 
 export function SubtitleInspectorDrawer({
   jobId,
@@ -54,24 +110,119 @@ export function SubtitleInspectorDrawer({
   const [cueQuery, setCueQuery] = useState('');
   const [copied, setCopied] = useState(false);
   const [rerunModel, setRerunModel] = useState<WhisperModelId>('whisper-base');
+  const [rerunTask, setRerunTask] = useState<WhisperTask>('transcribe');
   const [busy, setBusy] = useState(false);
+  const [zipBusy, setZipBusy] = useState(false);
 
   const [restyleOpen, setRestyleOpen] = useState(false);
   const [styleDraft, setStyleDraft] = useState<SubtitleStyle>(DEFAULT_SUBTITLE_STYLE);
   const [reburnMp4, setReburnMp4] = useState(false);
+  const [exportAspect, setExportAspect] = useState<VideoExportAspect>('source');
+  const [exportQuality, setExportQuality] = useState<VideoExportQuality>('balanced');
   const [restyling, setRestyling] = useState(false);
+
+  // Synced media preview state
+  const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [mediaLoading, setMediaLoading] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [playbackTime, setPlaybackTime] = useState(0);
+  const [seekRequest, setSeekRequest] = useState<{ time: number; seq: number } | null>(null);
+
+  // Pro cue editor state + undo/redo stacks
+  const [cueDrafts, setCueDrafts] = useState<CueDraftRow[]>([]);
+  const [undoStack, setUndoStack] = useState<CueDraftRow[][]>([]);
+  const [redoStack, setRedoStack] = useState<CueDraftRow[][]>([]);
+  const [savingCues, setSavingCues] = useState(false);
+  const [reburnOnCueSave, setReburnOnCueSave] = useState(false);
+
+  // Find & Replace and Time-Shift toolbars
+  const [findOpen, setFindOpen] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [matchCase, setMatchCase] = useState(false);
+  const [shiftOpen, setShiftOpen] = useState(false);
+  const [customShiftMs, setCustomShiftMs] = useState('250');
 
   const onCloseRef = useRef(onClose);
   const onActionErrorRef = useRef(onActionError);
+  const hotkeyRef = useRef<{
+    save: () => void;
+    undo: () => void;
+    redo: () => void;
+    canSave: boolean;
+    canEdit: boolean;
+  }>({
+    save: () => {},
+    undo: () => {},
+    redo: () => {},
+    canSave: false,
+    canEdit: false,
+  });
   useEffect(() => {
     onCloseRef.current = onClose;
     onActionErrorRef.current = onActionError;
   }, [onClose, onActionError]);
 
+  const syncCueDraftsFromSegments = useCallback((segs: SubtitleSegment[]) => {
+    setCueDrafts(
+      segs.map((s, idx) => ({
+        uid: makeCueUid(),
+        index: idx + 1,
+        startRaw: formatCueTimestamp(s.start),
+        endRaw: formatCueTimestamp(s.end),
+        text: s.text,
+      })),
+    );
+    setUndoStack([]);
+    setRedoStack([]);
+  }, []);
+
+  const commitDraftMutation = useCallback((updater: (prev: CueDraftRow[]) => CueDraftRow[]) => {
+    setCueDrafts((prev) => {
+      const next = updater(prev).map((row, idx) => ({ ...row, index: idx + 1 }));
+      setUndoStack((stack) => [...stack.slice(-29), prev]);
+      setRedoStack([]);
+      return next;
+    });
+  }, []);
+
+  const dragSnapshotRef = useRef<CueDraftRow[] | null>(null);
+  const handleTimelineResizeCue = useCallback(
+    (uid: string, start: number, end: number, commit: boolean) => {
+      setCueDrafts((prev) => {
+        if (!dragSnapshotRef.current) {
+          dragSnapshotRef.current = prev;
+        }
+        const next = prev.map((row) =>
+          row.uid === uid
+            ? {
+                ...row,
+                startRaw: formatCueTimestamp(start),
+                endRaw: formatCueTimestamp(end),
+              }
+            : row,
+        );
+        if (commit && dragSnapshotRef.current) {
+          const snapshot = dragSnapshotRef.current;
+          dragSnapshotRef.current = null;
+          setUndoStack((stack) => [...stack.slice(-29), snapshot]);
+          setRedoStack([]);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!jobId) {
       setDetail(null);
       setRestyleOpen(false);
+      setMediaUrl(null);
+      setMediaError(null);
+      setCueDrafts([]);
+      setPlaybackTime(0);
+      setSeekRequest(null);
       return;
     }
 
@@ -80,25 +231,55 @@ export function SubtitleInspectorDrawer({
     setCueQuery('');
     setTab('cues');
     setRestyleOpen(false);
+    setMediaUrl(null);
+    setMediaError(null);
+    setPlaybackTime(0);
+    setSeekRequest(null);
 
     api
       .getJobDetail(authToken, jobId)
       .then((res) => {
         if (!cancelled) {
           setDetail(res);
+          syncCueDraftsFromSegments(res.job.segments ?? []);
           setRerunModel(
-            res.job.model === 'whisper-tiny'
+            res.job.model === 'imported'
               ? 'whisper-base'
-              : res.job.model === 'whisper-base'
-                ? 'whisper-small'
-                : 'whisper-large-v3-turbo',
+              : res.job.model === 'whisper-tiny'
+                ? 'whisper-base'
+                : res.job.model === 'whisper-base'
+                  ? 'whisper-small'
+                  : 'whisper-large-v3-turbo',
           );
+          setRerunTask(res.job.task === 'translate' ? 'translate' : 'transcribe');
+          setFindOpen(false);
+          setShiftOpen(false);
           setStyleDraft(sanitizeSubtitleStyle(res.job.subtitleStyle, DEFAULT_SUBTITLE_STYLE));
-          setReburnMp4(
+          const hasBurned =
             !res.job.sourceDeleted &&
-              res.job.mediaType === 'video' &&
-              res.job.outputs.some((o) => o.format === 'burned_mp4'),
-          );
+            res.job.mediaType === 'video' &&
+            res.job.outputs.some((o) => o.format === 'burned_mp4');
+          setReburnMp4(hasBurned);
+          setReburnOnCueSave(hasBurned);
+          setExportAspect('source');
+          setExportQuality('balanced');
+
+          if (!res.job.sourceDeleted) {
+            setMediaLoading(true);
+            api
+              .getJobMediaToken(authToken, res.job.id)
+              .then((tok) => {
+                if (!cancelled) setMediaUrl(tok.url);
+              })
+              .catch(() => {
+                if (!cancelled) setMediaError('Source preview unavailable');
+              })
+              .finally(() => {
+                if (!cancelled) setMediaLoading(false);
+              });
+          } else {
+            setMediaLoading(false);
+          }
         }
       })
       .catch((err) => {
@@ -116,19 +297,122 @@ export function SubtitleInspectorDrawer({
     return () => {
       cancelled = true;
     };
-  }, [jobId, authToken]);
+  }, [jobId, authToken, syncCueDraftsFromSegments]);
+
+  useEffect(() => {
+    if (!jobId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseRef.current();
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 's') {
+        e.preventDefault();
+        if (hotkeyRef.current.canSave) {
+          hotkeyRef.current.save();
+        }
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName ?? '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (!hotkeyRef.current.canEdit) return;
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        hotkeyRef.current.undo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        e.preventDefault();
+        hotkeyRef.current.redo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [jobId]);
 
   const segments = useMemo(() => detail?.job.segments ?? [], [detail]);
 
-  const filteredSegments = useMemo(() => {
+  const parsedDrafts = useMemo(() => {
+    return cueDrafts.map((d, i) => {
+      const start = parseCueTimestamp(d.startRaw);
+      const end = parseCueTimestamp(d.endRaw);
+      const prevEnd = i > 0 ? parseCueTimestamp(cueDrafts[i - 1].endRaw) : null;
+      const text = d.text;
+      const validRange = start !== null && end !== null && end > start;
+      const duration = validRange ? end - start : 0;
+      const cps = validRange && duration > 0 ? text.trim().length / duration : 0;
+      const overlapsPrev =
+        start !== null && prevEnd !== null && start < prevEnd - 0.005;
+      const invalidText = text.trim().length === 0;
+      return { ...d, start, end, validRange, duration, cps, overlapsPrev, invalidText };
+    });
+  }, [cueDrafts]);
+
+  const livePreviewSegments = useMemo<SubtitleSegment[]>(() => {
+    const valid = parsedDrafts
+      .filter((d) => d.validRange && !d.invalidText)
+      .map((d, i) => ({
+        index: i + 1,
+        start: d.start as number,
+        end: d.end as number,
+        text: d.text.trim(),
+      }));
+    return valid.length > 0 ? valid : segments;
+  }, [parsedDrafts, segments]);
+
+  const cuesDirty = useMemo(() => {
+    if (cueDrafts.length !== segments.length) return cueDrafts.length > 0;
+    return cueDrafts.some((d, i) => {
+      const orig = segments[i];
+      if (!orig) return true;
+      return (
+        d.text !== orig.text ||
+        d.startRaw !== formatCueTimestamp(orig.start) ||
+        d.endRaw !== formatCueTimestamp(orig.end)
+      );
+    });
+  }, [cueDrafts, segments]);
+
+  const hasCueErrors = useMemo(
+    () => parsedDrafts.some((d) => !d.validRange || d.invalidText),
+    [parsedDrafts],
+  );
+
+  const timingStats = useMemo(() => {
+    let fastCount = 0;
+    let overlapCount = 0;
+    for (const d of parsedDrafts) {
+      if (d.cps > 20) fastCount += 1;
+      if (d.overlapsPrev) overlapCount += 1;
+    }
+    return { fastCount, overlapCount };
+  }, [parsedDrafts]);
+
+  const filteredDrafts = useMemo(() => {
     const q = cueQuery.trim().toLowerCase();
-    if (!q) return segments;
-    return segments.filter((s) => s.text.toLowerCase().includes(q));
-  }, [segments, cueQuery]);
+    if (!q) return parsedDrafts;
+    return parsedDrafts.filter((s) => s.text.toLowerCase().includes(q));
+  }, [parsedDrafts, cueQuery]);
+
+  const timelineCues = useMemo<TimelineCueItem[]>(
+    () =>
+      parsedDrafts
+        .filter((d) => d.validRange && d.start !== null && d.end !== null)
+        .map((d) => ({
+          uid: d.uid,
+          index: d.index,
+          start: d.start as number,
+          end: d.end as number,
+          text: d.text,
+          overlapsPrev: d.overlapsPrev,
+        })),
+    [parsedDrafts],
+  );
 
   if (!jobId) return null;
 
   const job = detail?.job ?? null;
+  const canEditCues = Boolean(job && job.status === 'completed' && segments.length > 0);
 
   const currentTextPayload = () => {
     if (!detail) return '';
@@ -147,18 +431,49 @@ export function SubtitleInspectorDrawer({
       const updated = await api.restyleJob(authToken, job.id, {
         subtitleStyle: styleDraft,
         reburnMp4: canReburn,
+        aspectRatio: canReburn ? exportAspect : undefined,
+        quality: canReburn ? exportQuality : undefined,
       });
       setDetail(updated);
       setStyleDraft(sanitizeSubtitleStyle(updated.job.subtitleStyle, styleDraft));
       onActionSuccess(
         canReburn
-          ? `Restyled subtitles & re-burned MP4 for ${job.fileName}`
+          ? `Restyled subtitles & re-burned MP4 (${exportAspect === 'source' ? 'source ratio' : exportAspect}, ${exportQuality}) for ${job.fileName}`
           : `Updated SRT, VTT, and ASS styles for ${job.fileName}`,
       );
     } catch (err) {
       onActionError(err instanceof Error ? err.message : 'Failed to restyle job');
     } finally {
       setRestyling(false);
+    }
+  };
+
+  const handleSaveCues = async () => {
+    if (!job || savingCues || hasCueErrors || !cuesDirty) return;
+    setSavingCues(true);
+    try {
+      const payloadSegments: SubtitleSegment[] = parsedDrafts.map((d, i) => ({
+        index: i + 1,
+        start: d.start as number,
+        end: d.end as number,
+        text: d.text.trim(),
+      }));
+      const canReburn = reburnOnCueSave && !job.sourceDeleted && job.mediaType === 'video';
+      const updated = await api.updateJobSegments(authToken, job.id, {
+        segments: payloadSegments,
+        reburnMp4: canReburn,
+      });
+      setDetail(updated);
+      syncCueDraftsFromSegments(updated.job.segments ?? []);
+      onActionSuccess(
+        canReburn
+          ? `Saved ${updated.job.segmentCount} cues & re-burned MP4 for ${job.fileName}`
+          : `Saved ${updated.job.segmentCount} cues and updated SRT/VTT/ASS outputs`,
+      );
+    } catch (err) {
+      onActionError(err instanceof Error ? err.message : 'Failed to save subtitle cues');
+    } finally {
+      setSavingCues(false);
     }
   };
 
@@ -184,12 +499,316 @@ export function SubtitleInspectorDrawer({
     }
   };
 
-  const handleRetry = async (modelOverride?: WhisperModelId) => {
+  const handleDownloadBundle = async () => {
+    if (!job || zipBusy) return;
+    setZipBusy(true);
+    try {
+      const stem = job.fileName.replace(/\.[^.]+$/, '');
+      await api.downloadJobBundle(authToken, job.id, `${stem}_subnest.zip`);
+      onActionSuccess(`Downloaded all outputs as ${stem}_subnest.zip`);
+    } catch (err) {
+      onActionError(err instanceof Error ? err.message : 'ZIP bundle export failed');
+    } finally {
+      setZipBusy(false);
+    }
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const prevState = undoStack[undoStack.length - 1];
+    setRedoStack((r) => [...r, cueDrafts]);
+    setUndoStack((u) => u.slice(0, -1));
+    setCueDrafts(prevState);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const nextState = redoStack[redoStack.length - 1];
+    setUndoStack((u) => [...u, cueDrafts]);
+    setRedoStack((r) => r.slice(0, -1));
+    setCueDrafts(nextState);
+  };
+
+  hotkeyRef.current = {
+    save: () => {
+      void handleSaveCues();
+    },
+    undo: handleUndo,
+    redo: handleRedo,
+    canSave: canEditCues && cuesDirty && !hasCueErrors && !savingCues,
+    canEdit: canEditCues,
+  };
+
+  const handleAddCueAfter = (afterIdx: number) => {
+    commitDraftMutation((prev) => {
+      if (prev.length === 0) {
+        return [
+          { uid: makeCueUid(), index: 1, startRaw: '00:00:00.000', endRaw: '00:00:02.000', text: 'New subtitle cue' },
+        ];
+      }
+      const ref = prev[afterIdx] ?? prev[prev.length - 1];
+      const refEnd = parseCueTimestamp(ref.endRaw) ?? 0;
+      const nextCue = afterIdx + 1 < prev.length ? prev[afterIdx + 1] : null;
+      const nextStart = nextCue ? parseCueTimestamp(nextCue.startRaw) : null;
+      const newStart = Math.round((refEnd + 0.05) * 1000) / 1000;
+      const newEnd =
+        nextStart !== null && nextStart > newStart + 0.4
+          ? Math.min(Math.round((newStart + 2.0) * 1000) / 1000, Math.round((nextStart - 0.04) * 1000) / 1000)
+          : Math.round((newStart + 2.0) * 1000) / 1000;
+      const copy = [...prev];
+      copy.splice(afterIdx + 1, 0, {
+        uid: makeCueUid(),
+        index: afterIdx + 2,
+        startRaw: formatCueTimestamp(newStart),
+        endRaw: formatCueTimestamp(newEnd),
+        text: 'New subtitle cue',
+      });
+      return copy;
+    });
+  };
+
+  const handleSplitCue = (uid: string) => {
+    commitDraftMutation((prev) => {
+      const idx = prev.findIndex((c) => c.uid === uid);
+      if (idx === -1) return prev;
+      const target = prev[idx];
+      const start = parseCueTimestamp(target.startRaw);
+      const end = parseCueTimestamp(target.endRaw);
+      if (start === null || end === null || end - start < 0.4) return prev;
+      const [partA, partB] = splitTextSmart(target.text);
+      const ratio = Math.min(0.75, Math.max(0.25, partA.length / Math.max(1, partA.length + partB.length)));
+      const mid = Math.round((start + (end - start) * ratio) * 1000) / 1000;
+      const copy = [...prev];
+      copy.splice(
+        idx,
+        1,
+        {
+          uid: makeCueUid(),
+          index: idx + 1,
+          startRaw: formatCueTimestamp(start),
+          endRaw: formatCueTimestamp(Math.max(start + 0.2, mid - 0.02)),
+          text: partA,
+        },
+        {
+          uid: makeCueUid(),
+          index: idx + 2,
+          startRaw: formatCueTimestamp(Math.min(end - 0.2, mid + 0.02)),
+          endRaw: formatCueTimestamp(end),
+          text: partB,
+        },
+      );
+      return copy;
+    });
+  };
+
+  const handleMergeCueWithNext = (uid: string) => {
+    commitDraftMutation((prev) => {
+      const idx = prev.findIndex((c) => c.uid === uid);
+      if (idx === -1 || idx >= prev.length - 1) return prev;
+      const a = prev[idx];
+      const b = prev[idx + 1];
+      const copy = [...prev];
+      copy.splice(idx, 2, {
+        uid: makeCueUid(),
+        index: idx + 1,
+        startRaw: a.startRaw,
+        endRaw: b.endRaw,
+        text: `${a.text.trim()} ${b.text.trim()}`.trim(),
+      });
+      return copy;
+    });
+  };
+
+  const handleDeleteCue = (uid: string) => {
+    if (cueDrafts.length <= 1) return;
+    commitDraftMutation((prev) => prev.filter((c) => c.uid !== uid));
+  };
+
+  const findMatchCount = (() => {
+    if (!findText) return 0;
+    const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, matchCase ? 'g' : 'gi');
+    let total = 0;
+    for (const d of cueDrafts) {
+      const m = d.text.match(regex);
+      if (m) total += m.length;
+    }
+    return total;
+  })();
+
+  const handleReplaceAll = () => {
+    if (!findText || findMatchCount === 0) return;
+    const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, matchCase ? 'g' : 'gi');
+    const replacedCount = findMatchCount;
+    commitDraftMutation((prev) =>
+      prev.map((d) => ({ ...d, text: d.text.replace(regex, replaceText) })),
+    );
+    onActionSuccess(`Replaced ${replacedCount} match${replacedCount === 1 ? '' : 'es'} in draft cues.`);
+  };
+
+  const handleShiftAll = (deltaMs: number) => {
+    const deltaSec = deltaMs / 1000;
+    if (!Number.isFinite(deltaSec) || deltaSec === 0) return;
+    commitDraftMutation((prev) =>
+      prev.map((d) => {
+        const s = parseCueTimestamp(d.startRaw);
+        const e = parseCueTimestamp(d.endRaw);
+        if (s === null || e === null) return d;
+        const nextS = Math.max(0, Math.round((s + deltaSec) * 1000) / 1000);
+        const nextE = Math.max(nextS + 0.1, Math.round((e + deltaSec) * 1000) / 1000);
+        return {
+          ...d,
+          startRaw: formatCueTimestamp(nextS),
+          endRaw: formatCueTimestamp(nextE),
+        };
+      }),
+    );
+    onActionSuccess(`Shifted all timestamps by ${deltaMs > 0 ? '+' : ''}${deltaMs} ms.`);
+  };
+
+  const handleAutoFixTiming = () => {
+    if (cueDrafts.length === 0) return;
+    let fixedOverlaps = 0;
+    let extendedFast = 0;
+    let splitFast = 0;
+
+    commitDraftMutation((prev) => {
+      const valid = prev
+        .map((d) => ({
+          uid: d.uid,
+          start: Math.max(0, parseCueTimestamp(d.startRaw) ?? 0),
+          end: parseCueTimestamp(d.endRaw) ?? 0,
+          text: d.text.trim(),
+        }))
+        .filter((c) => c.text.length > 0)
+        .sort((a, b) => a.start - b.start);
+
+      const minDur = 0.6;
+      const gap = 0.04;
+
+      // Pass 1: resolve overlaps and minimum durations
+      for (let i = 0; i < valid.length; i += 1) {
+        if (valid[i].end <= valid[i].start) {
+          valid[i].end = valid[i].start + minDur;
+        }
+        if (i > 0 && valid[i].start < valid[i - 1].end + gap) {
+          const prevMid = valid[i - 1].end;
+          const curStart = valid[i].start;
+          const boundary = (prevMid + curStart) / 2;
+          valid[i - 1].end = Math.max(valid[i - 1].start + 0.25, boundary - gap / 2);
+          valid[i].start = valid[i - 1].end + gap;
+          if (valid[i].end <= valid[i].start + 0.25) {
+            valid[i].end = valid[i].start + minDur;
+          }
+          fixedOverlaps += 1;
+        }
+      }
+
+      // Pass 2: extend fast cues into free gap, then split cues still > 22 CPS if long enough
+      const result: Array<{ uid: string; start: number; end: number; text: string }> = [];
+      for (let i = 0; i < valid.length; i += 1) {
+        const cur = valid[i];
+        const nextStart = i + 1 < valid.length ? valid[i + 1].start : cur.start + 10;
+        const maxEnd = Math.max(cur.end, nextStart - gap);
+        let dur = cur.end - cur.start;
+        const cps = cur.text.length / Math.max(0.05, dur);
+
+        if (cps > 20 && maxEnd > cur.end) {
+          const targetDur = Math.max(minDur, cur.text.length / 19);
+          const nextEnd = Math.min(maxEnd, cur.start + targetDur);
+          if (nextEnd > cur.end + 0.02) {
+            cur.end = nextEnd;
+            dur = cur.end - cur.start;
+            extendedFast += 1;
+          }
+        }
+
+        const finalCps = cur.text.length / Math.max(0.05, dur);
+        if (finalCps > 22 && cur.text.length > 36 && dur >= 1.2) {
+          const [partA, partB] = splitTextSmart(cur.text);
+          const ratio = Math.min(0.7, Math.max(0.3, partA.length / Math.max(1, partA.length + partB.length)));
+          const mid = cur.start + dur * ratio;
+          result.push(
+            { uid: makeCueUid(), start: cur.start, end: mid - 0.02, text: partA },
+            { uid: makeCueUid(), start: mid + 0.02, end: cur.end, text: partB },
+          );
+          splitFast += 1;
+        } else {
+          result.push(cur);
+        }
+      }
+
+      return result.map((c, idx) => ({
+        uid: c.uid,
+        index: idx + 1,
+        startRaw: formatCueTimestamp(Math.round(c.start * 1000) / 1000),
+        endRaw: formatCueTimestamp(Math.round(c.end * 1000) / 1000),
+        text: c.text,
+      }));
+    });
+
+    const summary = [
+      fixedOverlaps ? `${fixedOverlaps} overlap${fixedOverlaps === 1 ? '' : 's'} cleared` : '',
+      extendedFast ? `${extendedFast} fast cue${extendedFast === 1 ? '' : 's'} extended` : '',
+      splitFast ? `${splitFast} long cue${splitFast === 1 ? '' : 's'} split` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    onActionSuccess(
+      summary ? `Auto-fixed timing: ${summary}. Save Cues to apply.` : 'Timings look clean — no overlaps or fast cues found.',
+    );
+  };
+
+  const handleCleanFillers = () => {
+    if (cueDrafts.length === 0) return;
+    let removedCount = 0;
+    let cleanedLines = 0;
+    const fillerRegex = /\b(?:um+|uh+|er+|ah+|hmm+|eh+)\b[\s,]*/gi;
+
+    commitDraftMutation((prev) => {
+      const next: CueDraftRow[] = [];
+      for (const row of prev) {
+        const matches = row.text.match(fillerRegex);
+        if (matches) removedCount += matches.length;
+        let updated = row.text
+          .replace(fillerRegex, ' ')
+          .replace(/\s{2,}/g, ' ')
+          .replace(/\s+([,.;:!?])/g, '$1')
+          .replace(/^[,;\s]+/, '')
+          .trim();
+        if (updated.length > 0) {
+          // Capitalize sentence start after leading filler removal
+          if (updated !== row.text && /^[a-z]/.test(updated)) {
+            updated = updated.charAt(0).toUpperCase() + updated.slice(1);
+          }
+          if (updated !== row.text) cleanedLines += 1;
+          next.push({ ...row, text: updated });
+        } else if (row.text.trim().length > 0) {
+          cleanedLines += 1;
+        }
+      }
+      return next.length > 0 ? next : prev;
+    });
+
+    onActionSuccess(
+      removedCount > 0 || cleanedLines > 0
+        ? `Removed ${removedCount} filler word${removedCount === 1 ? '' : 's'} across ${cleanedLines} cue${cleanedLines === 1 ? '' : 's'}. Save Cues to apply.`
+        : 'No filler words or punctuation issues found.',
+    );
+  };
+
+  const handleRetry = async (modelOverride?: WhisperModelId, taskOverride?: WhisperTask) => {
     if (!job || busy) return;
     setBusy(true);
     try {
-      await api.retryJob(authToken, job.id, modelOverride ? { model: modelOverride } : undefined);
-      onActionSuccess(`Re-queued ${job.fileName}`);
+      await api.retryJob(authToken, job.id, {
+        ...(modelOverride ? { model: modelOverride } : {}),
+        ...(taskOverride ? { task: taskOverride } : {}),
+      });
+      onActionSuccess(
+        `Re-queued ${job.fileName} (${taskOverride === 'translate' ? 'translate → EN' : 'transcribe'})`,
+      );
       onClose();
     } catch (err) {
       onActionError(err instanceof Error ? err.message : 'Unable to re-run job');
@@ -214,13 +833,13 @@ export function SubtitleInspectorDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/30 dark:bg-black/60"
+      className="sn-backdrop-in fixed inset-0 z-50 flex justify-end bg-[#0F172A]/30 backdrop-blur-[1px] dark:bg-black/60"
       role="dialog"
       aria-modal="true"
       aria-labelledby="inspector-title"
     >
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 flex h-[100dvh] w-full flex-col bg-[#FFFFFF] sm:max-w-2xl sm:border-l sm:border-[#E2E8F0] dark:bg-[#0F172A] sm:dark:border-[#1E293B]">
+      <div className="sn-drawer-right-in relative z-10 flex h-[100dvh] w-full flex-col bg-[#FFFFFF] shadow-xl sm:max-w-2xl sm:border-l sm:border-[#E2E8F0] dark:bg-[#0F172A] sm:dark:border-[#1E293B]">
         {/* Header */}
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3.5 sm:gap-4 sm:px-6 sm:py-4 dark:border-[#1E293B]">
           <div className="min-w-0">
@@ -299,6 +918,15 @@ export function SubtitleInspectorDrawer({
                     Generated Outputs ({job.outputs.length})
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadBundle}
+                      disabled={zipBusy}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F172A] px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] disabled:opacity-40 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      {zipBusy ? 'Zipping...' : 'All (.zip)'}
+                    </button>
                     {job.outputs.map((out) => (
                       <button
                         key={out.format}
@@ -316,6 +944,21 @@ export function SubtitleInspectorDrawer({
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* Synced Audio/Video Preview with Live Captions */}
+            {!job.sourceDeleted && (
+              <SyncedMediaPreview
+                mediaUrl={mediaUrl}
+                mediaType={job.mediaType}
+                loading={mediaLoading}
+                error={mediaError}
+                segments={livePreviewSegments}
+                style={restyleOpen ? styleDraft : sanitizeSubtitleStyle(job.subtitleStyle, DEFAULT_SUBTITLE_STYLE)}
+                currentTime={playbackTime}
+                seekRequest={seekRequest}
+                onTimeUpdate={setPlaybackTime}
+              />
             )}
 
             {/* Restyle & Re-render Collapsible Panel (Completed Jobs) */}
@@ -469,6 +1112,49 @@ export function SubtitleInspectorDrawer({
                       </div>
                     </div>
 
+                    {/* Export Aspect Ratio & Quality Presets (when burning MP4) */}
+                    {!job.sourceDeleted && job.mediaType === 'video' && reburnMp4 && (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="export-aspect"
+                            className="mb-1 block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]"
+                          >
+                            Export Frame Ratio
+                          </label>
+                          <select
+                            id="export-aspect"
+                            value={exportAspect}
+                            onChange={(e) => setExportAspect(e.target.value as VideoExportAspect)}
+                            className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]"
+                          >
+                            <option value="source">Original Source Ratio</option>
+                            <option value="16:9">16:9 Landscape (YouTube · 1080p)</option>
+                            <option value="9:16">9:16 Vertical (Reels / Shorts)</option>
+                            <option value="1:1">1:1 Square (Social Feed)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="export-quality"
+                            className="mb-1 block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]"
+                          >
+                            Video Quality (H.264 CRF)
+                          </label>
+                          <select
+                            id="export-quality"
+                            value={exportQuality}
+                            onChange={(e) => setExportQuality(e.target.value as VideoExportQuality)}
+                            className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]"
+                          >
+                            <option value="high">High (CRF 18 · Larger file)</option>
+                            <option value="balanced">Balanced (CRF 23 · Recommended)</option>
+                            <option value="compact">Compact (CRF 28 · Fast share)</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Re-burn option & Apply CTA */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <label
@@ -555,18 +1241,232 @@ export function SubtitleInspectorDrawer({
             <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
               {tab === 'cues' ? (
                 <div>
-                  <div className="relative mb-3">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8]" />
-                    <input
-                      type="text"
-                      value={cueQuery}
-                      onChange={(e) => setCueQuery(e.target.value)}
-                      placeholder="Filter transcript cues..."
-                      className="min-h-[40px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+                  <div className="mb-3 space-y-2">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <div className="relative flex-1">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8]" />
+                        <input
+                          type="text"
+                          value={cueQuery}
+                          onChange={(e) => setCueQuery(e.target.value)}
+                          placeholder="Filter transcript cues..."
+                          className="min-h-[38px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] py-1.5 pl-8 pr-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+                        />
+                      </div>
+                      {(timingStats.fastCount > 0 || timingStats.overlapCount > 0) && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-[#B45309] dark:text-[#FBBF24]">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          {timingStats.fastCount > 0 && (
+                            <span>{timingStats.fastCount} fast (&gt;20 CPS)</span>
+                          )}
+                          {timingStats.overlapCount > 0 && (
+                            <span>{timingStats.overlapCount} overlap</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <WaveformTimeline
+                      mediaUrl={mediaUrl}
+                      cues={timelineCues}
+                      durationSec={job.durationSec}
+                      currentTime={playbackTime}
+                      editable={canEditCues}
+                      onSeek={(t) => setSeekRequest((prev) => ({ time: t, seq: (prev?.seq ?? 0) + 1 }))}
+                      onResizeCue={handleTimelineResizeCue}
                     />
+
+                    {canEditCues && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleAutoFixTiming}
+                          title="Clear overlaps, extend fast cues into free gaps, and split overly dense lines"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-medium text-[#1D4ED8] transition-colors hover:bg-[#DBEAFE] dark:border-[#1E3A8A] dark:bg-[#1E3A5F]/50 dark:text-[#93C5FD] dark:hover:bg-[#1E3A5F]/80"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Auto-Fix Timing
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCleanFillers}
+                          title="Remove hesitation fillers (um, uh, er, ah, hmm) and tidy punctuation"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                        >
+                          Clean Fillers
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFindOpen((v) => !v)}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            findOpen
+                              ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/50 dark:text-[#93C5FD]'
+                              : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
+                          }`}
+                        >
+                          <Replace className="h-3 w-3" />
+                          Find &amp; Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShiftOpen((v) => !v)}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            shiftOpen
+                              ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/50 dark:text-[#93C5FD]'
+                              : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]'
+                          }`}
+                        >
+                          <Clock className="h-3 w-3" />
+                          Shift Time
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddCueAfter(cueDrafts.length - 1)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Add Cue
+                        </button>
+                        <div className="ml-auto inline-flex items-center gap-1.5">
+                          <span className="hidden font-mono text-[10px] text-[#64748B] sm:inline dark:text-[#94A3B8]">
+                            Ctrl+S save · Z/Y undo
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleUndo}
+                            disabled={undoStack.length === 0}
+                            title="Undo last edit (Ctrl/Cmd+Z)"
+                            aria-label="Undo last cue edit"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-35 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                          >
+                            <Undo2 className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleRedo}
+                            disabled={redoStack.length === 0}
+                            title="Redo edit (Ctrl/Cmd+Shift+Z)"
+                            aria-label="Redo cue edit"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-35 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                          >
+                            <Redo2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {canEditCues && findOpen && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs dark:border-[#1E293B] dark:bg-[#0B1120]">
+                        <input
+                          type="text"
+                          value={findText}
+                          onChange={(e) => setFindText(e.target.value)}
+                          placeholder="Find text..."
+                          className="min-w-[120px] flex-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC]"
+                        />
+                        <input
+                          type="text"
+                          value={replaceText}
+                          onChange={(e) => setReplaceText(e.target.value)}
+                          placeholder="Replace with..."
+                          className="min-w-[120px] flex-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC]"
+                        />
+                        <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[#475569] dark:text-[#CBD5E1]">
+                          <input
+                            type="checkbox"
+                            checked={matchCase}
+                            onChange={(e) => setMatchCase(e.target.checked)}
+                            className="h-3 w-3 rounded accent-[#2563EB]"
+                          />
+                          Aa
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleReplaceAll}
+                          disabled={!findText || findMatchCount === 0}
+                          className="whitespace-nowrap rounded bg-[#0F172A] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1E293B] disabled:opacity-40 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+                        >
+                          Replace All ({findMatchCount})
+                        </button>
+                      </div>
+                    )}
+
+                    {canEditCues && shiftOpen && (
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-[11px] dark:border-[#1E293B] dark:bg-[#0B1120]">
+                        <span className="mr-1 font-medium text-[#475569] dark:text-[#CBD5E1]">
+                          Shift all cues:
+                        </span>
+                        {[-500, -100, 100, 500].map((ms) => (
+                          <button
+                            key={ms}
+                            type="button"
+                            onClick={() => handleShiftAll(ms)}
+                            className="rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 font-mono font-medium text-[#334155] hover:bg-[#F1F5F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                          >
+                            {ms > 0 ? `+${ms}` : ms}ms
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          aria-label="Custom shift milliseconds"
+                          value={customShiftMs}
+                          onChange={(e) => setCustomShiftMs(e.target.value)}
+                          className="ml-1 w-20 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1 font-mono text-[11px] text-[#0F172A] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleShiftAll(Number(customShiftMs) || 0)}
+                          className="rounded bg-[#0F172A] px-2 py-1 font-medium text-white hover:bg-[#1E293B] dark:bg-[#F8FAFC] dark:text-[#0F172A]"
+                        >
+                          Apply ms
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  {filteredSegments.length === 0 ? (
+                  {canEditCues && cuesDirty && (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs dark:border-[#1E3A8A] dark:bg-[#1E3A5F]/40">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="font-medium text-[#1D4ED8] dark:text-[#93C5FD]">
+                          {hasCueErrors
+                            ? 'Fix invalid timestamps or empty cues before saving'
+                            : 'Unsaved cue edits'}
+                        </span>
+                        {!job.sourceDeleted && job.mediaType === 'video' && (
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#334155] dark:text-[#CBD5E1]">
+                            <input
+                              type="checkbox"
+                              checked={reburnOnCueSave}
+                              onChange={(e) => setReburnOnCueSave(e.target.checked)}
+                              className="h-3.5 w-3.5 rounded accent-[#2563EB]"
+                            />
+                            Re-burn MP4
+                          </label>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => syncCueDraftsFromSegments(segments)}
+                          disabled={savingCues}
+                          className="rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                        >
+                          Discard
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveCues}
+                          disabled={savingCues || hasCueErrors}
+                          className="inline-flex items-center gap-1 rounded-md bg-[#2563EB] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Save className="h-3 w-3" />
+                          {savingCues ? 'Saving...' : 'Save Cues'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {filteredDrafts.length === 0 ? (
                     <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-8 text-center text-xs text-[#64748B] dark:border-[#1E293B] dark:bg-[#0B1120] dark:text-[#94A3B8]">
                       {segments.length === 0
                         ? 'No subtitle cues generated for this job yet.'
@@ -574,19 +1474,182 @@ export function SubtitleInspectorDrawer({
                     </div>
                   ) : (
                     <div className="divide-y divide-[#E2E8F0] rounded-md border border-[#E2E8F0] dark:divide-[#1E293B] dark:border-[#1E293B]">
-                      {filteredSegments.map((seg) => (
-                        <div
-                          key={seg.index}
-                          className="flex flex-col gap-1 px-3.5 py-2.5 text-xs hover:bg-[#F8FAFC] sm:grid sm:grid-cols-[148px_1fr] sm:items-baseline sm:gap-4 dark:hover:bg-[#1E293B]/40"
-                        >
-                          <span className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
-                            {formatCueTimestamp(seg.start)} → {formatCueTimestamp(seg.end)}
-                          </span>
-                          <span className="break-words leading-relaxed text-[#0F172A] dark:text-[#F1F5F9]">
-                            {seg.text}
-                          </span>
-                        </div>
-                      ))}
+                      {filteredDrafts.map((seg) => {
+                        const isPlayingCue =
+                          Boolean(mediaUrl) &&
+                          seg.start !== null &&
+                          seg.end !== null &&
+                          playbackTime >= seg.start &&
+                          playbackTime <= seg.end;
+                        const rowInvalid = !seg.validRange || seg.invalidText;
+                        const cpsTone =
+                          seg.cps > 25
+                            ? 'text-[#DC2626] dark:text-[#F87171]'
+                            : seg.cps > 20
+                              ? 'text-[#B45309] dark:text-[#FBBF24]'
+                              : 'text-[#64748B] dark:text-[#94A3B8]';
+
+                        const origIdx = cueDrafts.findIndex((c) => c.uid === seg.uid);
+                        return (
+                          <div
+                            key={seg.uid}
+                            className={`space-y-1.5 px-3 py-2.5 text-xs transition-colors ${
+                              rowInvalid
+                                ? 'bg-[#FEF2F2]/70 dark:bg-[#450A0A]/30'
+                                : isPlayingCue
+                                  ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/40'
+                                  : 'hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                {mediaUrl && seg.start !== null && (
+                                  <button
+                                    type="button"
+                                    title={`Seek player to ${seg.startRaw}`}
+                                    aria-label={`Play cue ${seg.index}`}
+                                    onClick={() =>
+                                      setSeekRequest({
+                                        time: seg.start as number,
+                                        seq: Date.now(),
+                                      })
+                                    }
+                                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] transition-colors hover:border-[#2563EB] hover:text-[#2563EB] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]"
+                                  >
+                                    <Play className="h-3 w-3" />
+                                  </button>
+                                )}
+                                <span className="font-mono text-[11px] font-medium text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                                  #{seg.index}
+                                </span>
+                                {canEditCues ? (
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="text"
+                                      aria-label={`Cue ${seg.index} start time`}
+                                      value={seg.startRaw}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setCueDrafts((prev) =>
+                                          prev.map((item) =>
+                                            item.uid === seg.uid
+                                              ? { ...item, startRaw: val }
+                                              : item,
+                                          ),
+                                        );
+                                      }}
+                                      className="w-[96px] rounded border border-[#CBD5E1] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                                    />
+                                    <span className="text-[#94A3B8]">→</span>
+                                    <input
+                                      type="text"
+                                      aria-label={`Cue ${seg.index} end time`}
+                                      value={seg.endRaw}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setCueDrafts((prev) =>
+                                          prev.map((item) =>
+                                            item.uid === seg.uid
+                                              ? { ...item, endRaw: val }
+                                              : item,
+                                          ),
+                                        );
+                                      }}
+                                      className="w-[96px] rounded border border-[#CBD5E1] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                                    />
+                                  </div>
+                                ) : (
+                                  <span className="font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                                    {seg.startRaw} → {seg.endRaw}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums">
+                                {seg.overlapsPrev && (
+                                  <span className="font-sans font-semibold text-[#B45309] dark:text-[#FBBF24]">
+                                    Overlap
+                                  </span>
+                                )}
+                                {seg.validRange && (
+                                  <>
+                                    <span className="text-[#64748B] dark:text-[#94A3B8]">
+                                      {seg.duration.toFixed(1)}s
+                                    </span>
+                                    <span className={`font-medium ${cpsTone}`}>
+                                      {seg.cps.toFixed(0)} CPS
+                                    </span>
+                                  </>
+                                )}
+                                {canEditCues && (
+                                  <div className="ml-1 inline-flex items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      title="Split cue in half"
+                                      aria-label={`Split cue ${seg.index}`}
+                                      onClick={() => handleSplitCue(seg.uid)}
+                                      disabled={!seg.validRange || seg.duration < 0.4}
+                                      className="flex h-5 w-5 items-center justify-center rounded text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] disabled:opacity-30 dark:text-[#94A3B8] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
+                                    >
+                                      <Scissors className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Merge with next cue"
+                                      aria-label={`Merge cue ${seg.index} with next`}
+                                      onClick={() => handleMergeCueWithNext(seg.uid)}
+                                      disabled={origIdx < 0 || origIdx >= cueDrafts.length - 1}
+                                      className="flex h-5 w-5 items-center justify-center rounded text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] disabled:opacity-30 dark:text-[#94A3B8] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
+                                    >
+                                      <Merge className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Insert cue after"
+                                      aria-label={`Insert cue after ${seg.index}`}
+                                      onClick={() => handleAddCueAfter(origIdx)}
+                                      className="flex h-5 w-5 items-center justify-center rounded text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#334155] dark:hover:text-[#F8FAFC]"
+                                    >
+                                      <Plus className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Delete cue"
+                                      aria-label={`Delete cue ${seg.index}`}
+                                      onClick={() => handleDeleteCue(seg.uid)}
+                                      disabled={cueDrafts.length <= 1}
+                                      className="flex h-5 w-5 items-center justify-center rounded text-[#64748B] hover:bg-[#FEE2E2] hover:text-[#DC2626] disabled:opacity-30 dark:text-[#94A3B8] dark:hover:bg-[#450A0A] dark:hover:text-[#F87171]"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {canEditCues ? (
+                              <textarea
+                                aria-label={`Cue ${seg.index} text`}
+                                rows={seg.text.length > 72 ? 2 : 1}
+                                value={seg.text}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCueDrafts((prev) =>
+                                    prev.map((item) =>
+                                      item.uid === seg.uid ? { ...item, text: val } : item,
+                                    ),
+                                  );
+                                }}
+                                className="w-full resize-y rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs leading-relaxed text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
+                              />
+                            ) : (
+                              <p className="break-words leading-relaxed text-[#0F172A] dark:text-[#F1F5F9]">
+                                {seg.text}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -607,7 +1670,7 @@ export function SubtitleInspectorDrawer({
 
               <div className="flex flex-wrap items-center gap-2">
                 {!job.sourceDeleted && (
-                  <div className="flex flex-1 items-center gap-1.5 sm:flex-initial">
+                  <div className="flex flex-1 flex-wrap items-center gap-1.5 sm:flex-initial">
                     <select
                       aria-label="Re-run model"
                       value={rerunModel}
@@ -620,9 +1683,18 @@ export function SubtitleInspectorDrawer({
                         </option>
                       ))}
                     </select>
+                    <select
+                      aria-label="Re-run task"
+                      value={rerunTask}
+                      onChange={(e) => setRerunTask(e.target.value as WhisperTask)}
+                      className="min-h-[38px] rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                    >
+                      <option value="transcribe">Transcribe</option>
+                      <option value="translate">Translate → EN</option>
+                    </select>
                     <button
                       type="button"
-                      onClick={() => handleRetry(rerunModel)}
+                      onClick={() => handleRetry(rerunModel, rerunTask)}
                       disabled={busy}
                       className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-[#334155]"
                     >

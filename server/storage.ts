@@ -11,6 +11,7 @@ import type {
 } from '../src/shared/types.ts';
 import {
   DEFAULT_SUBTITLE_STYLE,
+  sanitizeCustomStylePresets,
   sanitizeSubtitleStyle,
 } from '../src/shared/subtitleStyles.ts';
 import { sanitizeCustomModels } from '../src/shared/whisperModels.ts';
@@ -21,11 +22,14 @@ export const DATA_ROOT = process.env.SUBNEST_DATA_DIR?.trim()
 export const UPLOADS_DIR = path.join(DATA_ROOT, 'uploads');
 export const OUTPUTS_DIR = path.join(DATA_ROOT, 'outputs');
 export const TMP_DIR = path.join(DATA_ROOT, 'tmp');
+export const WATCH_DIR = path.join(DATA_ROOT, 'watch');
 const STATE_FILE = path.join(DATA_ROOT, 'state.json');
+const STATE_BACKUP_FILE = path.join(DATA_ROOT, 'state.json.bak');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
 fs.mkdirSync(TMP_DIR, { recursive: true });
+fs.mkdirSync(WATCH_DIR, { recursive: true });
 
 export interface PersistedState {
   jobs: JobRecord[];
@@ -42,6 +46,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
   defaultLanguage: 'auto',
   defaultFormats: ['srt', 'vtt', 'ass', 'txt'],
   defaultSubtitleStyle: { ...DEFAULT_SUBTITLE_STYLE },
+  customStylePresets: [],
   customModels: [],
   allowedChatIds: [],
   autoDeleteSourceMedia: true,
@@ -52,7 +57,107 @@ export const DEFAULT_SETTINGS: BotSettings = {
   maxQueueDepth: 50,
   maxQueuedPerChat: 5,
   memoryGuardThresholdPct: 85,
+  defaultEnhanceSpeech: true,
+  defaultTask: 'transcribe',
+  initialPrompt: '',
+  telegramApiBaseUrl: '',
+  retentionDays: 0,
+  telegramDailyLimitPerChat: 0,
+  webhookUrl: '',
+  webhookEvents: ['completed', 'failed'],
+  watchFolderEnabled: false,
 };
+
+export function normalizeTelegramApiBaseUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Local Bot API URL must be a valid http:// or https:// URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Local Bot API URL must use http:// or https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Local Bot API URL must not contain embedded credentials');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('Local Bot API URL must not include query parameters or fragments');
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (/\/bot\d+:/i.test(cleanPath)) {
+    throw new Error('Enter only the Bot API base URL (without /bot<token>)');
+  }
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export function sanitizeInitialPrompt(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);
+}
+
+function isBlockedWebhookHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  // IPv6 loopback / unique local / link-local
+  if (host.includes(':')) {
+    if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:') || host === '::') {
+      return true;
+    }
+    const v4Mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+    if (v4Mapped) {
+      return isBlockedWebhookHost(v4Mapped[1]);
+    }
+  }
+  // IPv4 loopback, private, link-local, CGNAT, broadcast
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+  }
+  return false;
+}
+
+export function normalizeWebhookUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Webhook URL must be a valid http:// or https:// URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Webhook URL must use http:// or https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Webhook URL must not include embedded credentials');
+  }
+  if (isBlockedWebhookHost(parsed.hostname)) {
+    throw new Error('Webhook URL cannot target loopback, private, or link-local addresses');
+  }
+  return parsed.toString();
+}
 
 export function assertPathInside(baseDir: string, targetPath: string): string {
   const resolvedBase = path.resolve(baseDir);
@@ -87,6 +192,25 @@ export function getJobTempPath(jobId: string, suffix: string): string {
   return assertPathInside(TMP_DIR, path.join(TMP_DIR, `${jobId}_${safeSuffix}`));
 }
 
+const MAX_SEGMENT_CACHE_ENTRIES = 16;
+const segmentCache = new Map<string, SubtitleSegment[]>();
+
+function cloneSegments(segments: SubtitleSegment[]): SubtitleSegment[] {
+  return segments.map((s) => ({ ...s }));
+}
+
+function setCachedSegments(jobId: string, segments: SubtitleSegment[]): void {
+  if (segmentCache.has(jobId)) {
+    segmentCache.delete(jobId);
+  }
+  segmentCache.set(jobId, cloneSegments(segments));
+  while (segmentCache.size > MAX_SEGMENT_CACHE_ENTRIES) {
+    const oldestKey = segmentCache.keys().next().value;
+    if (!oldestKey) break;
+    segmentCache.delete(oldestKey);
+  }
+}
+
 /**
  * Externalizes heavy subtitle segment arrays out of state.json into per-job
  * files under outputs/<jobId>/segments.json so state persistence stays tiny
@@ -96,19 +220,35 @@ export async function saveJobSegments(jobId: string, segments: SubtitleSegment[]
   const outDir = getJobOutputDir(jobId);
   await fsp.mkdir(outDir, { recursive: true });
   const targetPath = assertPathInside(outDir, path.join(outDir, 'segments.json'));
-  const tmpPath = `${targetPath}.${process.pid}.tmp`;
-  await fsp.writeFile(tmpPath, JSON.stringify(segments), 'utf8');
-  await fsp.rename(tmpPath, targetPath);
+  const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await fsp.writeFile(tmpPath, JSON.stringify(segments), 'utf8');
+    await fsp.rename(tmpPath, targetPath);
+    setCachedSegments(jobId, segments);
+  } catch (err) {
+    await fsp.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
 }
 
 export function loadJobSegmentsSync(jobId: string): SubtitleSegment[] | null {
+  const cached = segmentCache.get(jobId);
+  if (cached) {
+    // Refresh LRU recency
+    segmentCache.delete(jobId);
+    segmentCache.set(jobId, cached);
+    return cloneSegments(cached);
+  }
   try {
     const outDir = getJobOutputDir(jobId);
     const targetPath = assertPathInside(outDir, path.join(outDir, 'segments.json'));
     if (!fs.existsSync(targetPath)) return null;
     const raw = fs.readFileSync(targetPath, 'utf8');
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SubtitleSegment[]) : null;
+    if (!Array.isArray(parsed)) return null;
+    const segments = parsed as SubtitleSegment[];
+    setCachedSegments(jobId, segments);
+    return cloneSegments(segments);
   } catch {
     return null;
   }
@@ -161,7 +301,25 @@ export async function cleanupJobTempFiles(jobId: string, keepCheckpoint = false)
   }
 }
 
+function cleanupStaleStateTempFiles(): void {
+  try {
+    for (const entry of fs.readdirSync(DATA_ROOT)) {
+      if (entry.startsWith('state.json.') && entry.endsWith('.tmp')) {
+        try {
+          fs.unlinkSync(assertPathInside(DATA_ROOT, path.join(DATA_ROOT, entry)));
+        } catch {
+          // Ignore individual cleanup failures
+        }
+      }
+    }
+  } catch {
+    // Ignore missing DATA_ROOT
+  }
+}
+
 export function loadPersistedState(): { state: PersistedState; recoveredCount: number } {
+  cleanupStaleStateTempFiles();
+
   const empty = (): { state: PersistedState; recoveredCount: number } => ({
     state: {
       jobs: [],
@@ -174,13 +332,30 @@ export function loadPersistedState(): { state: PersistedState; recoveredCount: n
     recoveredCount: 0,
   });
 
+  const readParsedState = (filePath: string): Partial<PersistedState> | null => {
+    try {
+      if (!fs.existsSync(filePath)) return null;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      if (!raw.trim()) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Partial<PersistedState>) : null;
+    } catch {
+      return null;
+    }
+  };
+
   try {
-    if (!fs.existsSync(STATE_FILE)) {
+    let parsed = readParsedState(STATE_FILE);
+    if (!parsed) {
+      parsed = readParsedState(STATE_BACKUP_FILE);
+      if (parsed) {
+        console.warn('[SubNest] Primary state.json unreadable — recovered state from state.json.bak');
+      }
+    }
+    if (!parsed) {
       return empty();
     }
 
-    const raw = fs.readFileSync(STATE_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
     const mergedSettings: BotSettings = {
       ...DEFAULT_SETTINGS,
       ...(parsed.settings ?? {}),
@@ -188,7 +363,52 @@ export function loadPersistedState(): { state: PersistedState; recoveredCount: n
         parsed.settings?.defaultSubtitleStyle,
         DEFAULT_SUBTITLE_STYLE,
       ),
+      customStylePresets: sanitizeCustomStylePresets(parsed.settings?.customStylePresets),
       customModels: sanitizeCustomModels(parsed.settings?.customModels),
+      defaultEnhanceSpeech:
+        typeof parsed.settings?.defaultEnhanceSpeech === 'boolean'
+          ? parsed.settings.defaultEnhanceSpeech
+          : DEFAULT_SETTINGS.defaultEnhanceSpeech,
+      defaultTask:
+        parsed.settings?.defaultTask === 'translate' ? 'translate' : 'transcribe',
+      initialPrompt: sanitizeInitialPrompt(parsed.settings?.initialPrompt),
+      telegramApiBaseUrl: (() => {
+        try {
+          return normalizeTelegramApiBaseUrl(parsed.settings?.telegramApiBaseUrl);
+        } catch {
+          return '';
+        }
+      })(),
+      retentionDays:
+        typeof parsed.settings?.retentionDays === 'number' &&
+        Number.isFinite(parsed.settings.retentionDays)
+          ? Math.min(365, Math.max(0, Math.round(parsed.settings.retentionDays)))
+          : 0,
+      telegramDailyLimitPerChat:
+        typeof parsed.settings?.telegramDailyLimitPerChat === 'number' &&
+        Number.isFinite(parsed.settings.telegramDailyLimitPerChat)
+          ? Math.min(500, Math.max(0, Math.round(parsed.settings.telegramDailyLimitPerChat)))
+          : 0,
+      webhookUrl: (() => {
+        try {
+          return normalizeWebhookUrl(parsed.settings?.webhookUrl);
+        } catch {
+          return '';
+        }
+      })(),
+      webhookEvents: Array.isArray(parsed.settings?.webhookEvents)
+        ? Array.from(
+            new Set(
+              parsed.settings.webhookEvents.filter(
+                (e): e is 'completed' | 'failed' => e === 'completed' || e === 'failed',
+              ),
+            ),
+          )
+        : ['completed', 'failed'],
+      watchFolderEnabled:
+        typeof parsed.settings?.watchFolderEnabled === 'boolean'
+          ? parsed.settings.watchFolderEnabled
+          : false,
     };
 
     const validSourcePaths: Record<string, string> = {};
@@ -321,16 +541,12 @@ function serializeState(state: PersistedState): string {
     }
   }
 
-  return JSON.stringify(
-    {
-      ...state,
-      jobs: retainedJobs,
-      logs: state.logs.slice(0, 200),
-      sourcePaths: prunedPaths,
-    },
-    null,
-    2,
-  );
+  return JSON.stringify({
+    ...state,
+    jobs: retainedJobs,
+    logs: state.logs.slice(0, 200),
+    sourcePaths: prunedPaths,
+  });
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
@@ -354,9 +570,19 @@ export function savePersistedState(state: PersistedState): void {
     const snapshot = serializeState(toFlush);
     writeQueue = writeQueue
       .then(async () => {
-        const tmpPath = `${STATE_FILE}.${process.pid}.${Date.now()}.tmp`;
-        await fsp.writeFile(tmpPath, snapshot, 'utf8');
-        await fsp.rename(tmpPath, STATE_FILE);
+        const tmpPath = `${STATE_FILE}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+        try {
+          await fsp.writeFile(tmpPath, snapshot, 'utf8');
+          try {
+            await fsp.copyFile(STATE_FILE, STATE_BACKUP_FILE);
+          } catch {
+            // No prior state.json yet or transient backup copy error
+          }
+          await fsp.rename(tmpPath, STATE_FILE);
+        } catch (err) {
+          await fsp.unlink(tmpPath).catch(() => {});
+          throw err;
+        }
       })
       .catch(() => {
         // Ignore transient disk flush errors
@@ -371,13 +597,24 @@ export function flushPersistedStateSync(state: PersistedState): void {
   }
   latestPendingState = null;
 
+  const tmpPath = `${STATE_FILE}.${process.pid}.shutdown.tmp`;
   try {
     const snapshot = serializeState(state);
-    const tmpPath = `${STATE_FILE}.${process.pid}.shutdown.tmp`;
     fs.writeFileSync(tmpPath, snapshot, 'utf8');
+    try {
+      if (fs.existsSync(STATE_FILE)) {
+        fs.copyFileSync(STATE_FILE, STATE_BACKUP_FILE);
+      }
+    } catch {
+      // Ignore backup copy error during shutdown
+    }
     fs.renameSync(tmpPath, STATE_FILE);
   } catch {
-    // Ignore shutdown flush errors
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup error
+    }
   }
 }
 
@@ -393,6 +630,7 @@ export async function safeRemoveFile(filePath: string | null | undefined, allowe
 }
 
 export async function safeRemoveJobOutputs(jobId: string): Promise<void> {
+  segmentCache.delete(jobId);
   try {
     const dir = getJobOutputDir(jobId);
     await fsp.rm(dir, { recursive: true, force: true });

@@ -15,13 +15,20 @@ import {
   type MediaType,
   type QueueSnapshot,
   type SubtitleFormat,
+  type SubtitleSegment,
   type SubtitleStyle,
   type SystemDiagnostics,
+  type VideoExportAspect,
+  type VideoExportQuality,
   type WhisperModelId,
+  type WhisperTask,
   type WorkerSlotSnapshot,
   type WsServerEvent,
 } from '../src/shared/types.ts';
-import { sanitizeSubtitleStyle } from '../src/shared/subtitleStyles.ts';
+import {
+  sanitizeCustomStylePresets,
+  sanitizeSubtitleStyle,
+} from '../src/shared/subtitleStyles.ts';
 import {
   validateCustomModelInput,
   type CustomWhisperModelConfig,
@@ -40,6 +47,7 @@ import {
   checkMediaTools,
   extractAudioToPcmFile,
   probeMedia,
+  resolveExportDimensions,
 } from './mediaProcessor.ts';
 import {
   assertPathInside,
@@ -51,19 +59,24 @@ import {
   hashPasscode,
   loadJobSegmentsSync,
   loadPersistedState,
+  normalizeTelegramApiBaseUrl,
+  normalizeWebhookUrl,
   OUTPUTS_DIR,
   safeRemoveFile,
   safeRemoveJobOutputs,
   sanitizeFileName,
+  sanitizeInitialPrompt,
   saveJobSegments,
   savePersistedState,
   TMP_DIR,
   UPLOADS_DIR,
+  WATCH_DIR,
   verifyPasscodeHash,
   verifyPlainPasscodeTimingSafe,
   type PersistedState,
 } from './storage.ts';
 import { formatAss, formatJson, formatSrt, formatTxt, formatVtt } from './subtitleFormatters.ts';
+import { parseSrtOrVtt } from './subtitleParsers.ts';
 import { TelegramBotService } from './telegramBot.ts';
 import {
   buildJobCanceledCard,
@@ -97,6 +110,9 @@ export class JobManager {
   private senderLastServed = new Map<string, number>();
   private retryWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private telemetryTimer: ReturnType<typeof setInterval> | null = null;
+  private retentionTimer: ReturnType<typeof setInterval> | null = null;
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private watchScanning = false;
   private shuttingDown = false;
 
   // Decoupled stage semaphores allow FFmpeg I/O, Whisper ONNX, and Telegram delivery to pipeline
@@ -164,6 +180,7 @@ export class JobManager {
           localFilePath: params.localFilePath,
           model: params.model,
           language: params.language,
+          task: params.task,
           requestedFormats: params.requestedFormats,
           subtitleStyle: params.subtitleStyle,
           telegramMessageId: params.statusMessageId,
@@ -189,6 +206,7 @@ export class JobManager {
         return this.retryJob(jobId, {
           model: chatPrefs.model,
           language: chatPrefs.language,
+          task: chatPrefs.task ?? this.state.settings.defaultTask,
           requestedFormats: chatPrefs.formats,
           telegramMessageId: statusMessageId,
         });
@@ -267,11 +285,30 @@ export class JobManager {
     // 2-second real host CPU/RAM telemetry loop & memory-guard monitor
     this.telemetryTimer = setInterval(() => {
       this.sampleResourcesAndEvaluateGuard();
-      if (this.listeners.size > 0 || this.activeSlots.size > 0) {
+      if (this.listeners.size > 0) {
         this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
       }
     }, 2000);
     this.telemetryTimer.unref();
+
+    // Hourly retention cleanup sweep for expired completed/failed/canceled jobs
+    if (this.state.settings.retentionDays > 0) {
+      void this.cleanupExpiredJobs();
+    }
+    this.retentionTimer = setInterval(() => {
+      if (this.state.settings.retentionDays > 0) {
+        void this.cleanupExpiredJobs();
+      }
+    }, 60 * 60 * 1000);
+    this.retentionTimer.unref();
+
+    // Periodic 15s watch-folder scanner (only active when enabled; confined strictly to DATA_ROOT/watch)
+    this.watchTimer = setInterval(() => {
+      if (this.state.settings.watchFolderEnabled) {
+        void this.scanWatchFolder();
+      }
+    }, 15_000);
+    this.watchTimer.unref();
 
     this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
     this.dispatchAvailableSlots();
@@ -284,6 +321,14 @@ export class JobManager {
     if (this.telemetryTimer) {
       clearInterval(this.telemetryTimer);
       this.telemetryTimer = null;
+    }
+    if (this.retentionTimer) {
+      clearInterval(this.retentionTimer);
+      this.retentionTimer = null;
+    }
+    if (this.watchTimer) {
+      clearInterval(this.watchTimer);
+      this.watchTimer = null;
     }
     if (this.retryWakeTimer) {
       clearTimeout(this.retryWakeTimer);
@@ -376,6 +421,12 @@ export class JobManager {
     this.state.logs = [entry, ...this.state.logs].slice(0, 200);
     savePersistedState(this.state);
     this.broadcast({ type: 'log:entry', payload: entry });
+  }
+
+  public clearLogs(): void {
+    this.state.logs = [];
+    savePersistedState(this.state);
+    this.broadcast({ type: 'logs:cleared' });
   }
 
   public isPasscodeRequired(): boolean {
@@ -541,6 +592,46 @@ export class JobManager {
     };
   }
 
+  public getJobSourceFilePath(
+    jobId: string,
+  ): { filePath: string; fileName: string; mime: string; mediaType: MediaType } | null {
+    const job = this.state.jobs.find((j) => j.id === jobId);
+    if (!job) return null;
+    const rawPath = this.state.sourcePaths[jobId];
+    if (!rawPath) return null;
+    let safePath: string;
+    try {
+      safePath = assertPathInside(UPLOADS_DIR, rawPath);
+    } catch {
+      return null;
+    }
+    if (!fs.existsSync(safePath)) return null;
+
+    const ext = path.extname(safePath).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      '.mp4': 'video/mp4',
+      '.m4v': 'video/mp4',
+      '.mov': 'video/quicktime',
+      '.webm': job.mediaType === 'video' ? 'video/webm' : 'audio/webm',
+      '.mkv': 'video/x-matroska',
+      '.avi': 'video/x-msvideo',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.m4a': 'audio/mp4',
+      '.aac': 'audio/aac',
+      '.ogg': 'audio/ogg',
+      '.oga': 'audio/ogg',
+      '.opus': 'audio/opus',
+      '.flac': 'audio/flac',
+    };
+    return {
+      filePath: safePath,
+      fileName: job.fileName,
+      mime: mimeMap[ext] ?? (job.mediaType === 'video' ? 'video/mp4' : 'audio/mpeg'),
+      mediaType: job.mediaType,
+    };
+  }
+
   public getChatPreferences(chatId: string): ChatPreferences {
     const existing = this.state.chatPreferences[chatId];
     if (existing) {
@@ -548,6 +639,7 @@ export class JobManager {
         formats: [...existing.formats],
         model: existing.model,
         language: existing.language,
+        task: existing.task === 'translate' ? 'translate' : 'transcribe',
         subtitleStyle: sanitizeSubtitleStyle(
           existing.subtitleStyle,
           this.state.settings.defaultSubtitleStyle,
@@ -558,6 +650,7 @@ export class JobManager {
       formats: [...this.state.settings.defaultFormats],
       model: this.state.settings.defaultModel,
       language: this.state.settings.defaultLanguage,
+      task: this.state.settings.defaultTask ?? 'transcribe',
       subtitleStyle: sanitizeSubtitleStyle(this.state.settings.defaultSubtitleStyle),
     };
   }
@@ -639,18 +732,78 @@ export class JobManager {
         this.state.settings.defaultSubtitleStyle,
       );
     }
+    if (partial.customStylePresets !== undefined) {
+      next.customStylePresets = sanitizeCustomStylePresets(partial.customStylePresets);
+    }
+    if (typeof partial.defaultEnhanceSpeech === 'boolean') {
+      next.defaultEnhanceSpeech = partial.defaultEnhanceSpeech;
+    }
+    if (partial.defaultTask === 'transcribe' || partial.defaultTask === 'translate') {
+      next.defaultTask = partial.defaultTask;
+    }
+    if (typeof partial.initialPrompt === 'string') {
+      next.initialPrompt = sanitizeInitialPrompt(partial.initialPrompt);
+    }
+    if (typeof partial.retentionDays === 'number' && Number.isFinite(partial.retentionDays)) {
+      next.retentionDays = Math.min(365, Math.max(0, Math.round(partial.retentionDays)));
+    }
+    if (
+      typeof partial.telegramDailyLimitPerChat === 'number' &&
+      Number.isFinite(partial.telegramDailyLimitPerChat)
+    ) {
+      next.telegramDailyLimitPerChat = Math.min(
+        500,
+        Math.max(0, Math.round(partial.telegramDailyLimitPerChat)),
+      );
+    }
+    if (typeof partial.webhookUrl === 'string') {
+      next.webhookUrl = normalizeWebhookUrl(partial.webhookUrl);
+    }
+    if (Array.isArray(partial.webhookEvents)) {
+      next.webhookEvents = Array.from(
+        new Set(
+          partial.webhookEvents.filter(
+            (e): e is 'completed' | 'failed' => e === 'completed' || e === 'failed',
+          ),
+        ),
+      );
+    }
+    const prevWatchEnabled = this.state.settings.watchFolderEnabled;
+    if (typeof partial.watchFolderEnabled === 'boolean') {
+      next.watchFolderEnabled = partial.watchFolderEnabled;
+    }
+    const prevBotApiBase = this.state.settings.telegramApiBaseUrl;
+    if (typeof partial.telegramApiBaseUrl === 'string') {
+      next.telegramApiBaseUrl = normalizeTelegramApiBaseUrl(partial.telegramApiBaseUrl);
+    }
 
+    const botApiChanged = next.telegramApiBaseUrl !== prevBotApiBase;
     this.state.settings = next;
+    if (!prevWatchEnabled && next.watchFolderEnabled) {
+      void this.scanWatchFolder();
+    }
     this.ffmpegGate.setLimit(Math.min(next.maxConcurrentJobs, Math.max(1, os.cpus().length)));
     savePersistedState(this.state);
     this.sampleResourcesAndEvaluateGuard();
     this.broadcast({ type: 'settings:updated', payload: next });
     this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+    this.broadcast({ type: 'bot:status', payload: this.telegramBot.getStatus() });
     this.addLog(
       'info',
       'system',
-      `Updated engine settings (${next.maxConcurrentJobs} slots · ${next.maxRetries} retries · queue cap ${next.maxQueueDepth}).`,
+      `Updated engine settings (${next.maxConcurrentJobs} slots · ${next.maxRetries} retries · queue cap ${next.maxQueueDepth}${botApiChanged ? ` · Bot API: ${next.telegramApiBaseUrl ? 'Local (2 GB)' : 'Official (20 MB)'}` : ''}).`,
     );
+
+    if (botApiChanged && this.telegramBot.getStatus().running) {
+      this.telegramBot.stop();
+      void this.telegramBot.start().catch((err) => {
+        this.addLog(
+          'error',
+          'bot',
+          `Failed to restart Telegram bot after API URL change: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    }
 
     if (!next.queuePaused) {
       this.dispatchAvailableSlots();
@@ -806,12 +959,15 @@ export class JobManager {
     localFilePath: string;
     model?: WhisperModelId;
     language?: string;
+    task?: WhisperTask;
     requestedFormats?: SubtitleFormat[];
     subtitleStyle?: Partial<SubtitleStyle>;
+    enhanceSpeech?: boolean;
+    initialPrompt?: string;
   }): JobRecord {
     const safeLocalPath = assertPathInside(UPLOADS_DIR, params.localFilePath);
 
-    // Admission backpressure: enforce global queue depth & per-chat pending limits
+    // Admission backpressure: enforce global queue depth, per-chat pending, & daily Telegram quota
     const activeAndQueued = this.state.jobs.filter((j) => this.isPendingOrActive(j.status));
     if (activeAndQueued.length >= this.state.settings.maxQueueDepth) {
       throw new QueueCapacityError(
@@ -829,6 +985,26 @@ export class JobManager {
       throw new QueueCapacityError(
         `Per-chat queue limit reached (${this.state.settings.maxQueuedPerChat} concurrent/pending jobs). Wait for a job to finish.`,
       );
+    }
+
+    if (
+      params.source === 'telegram' &&
+      params.chatId &&
+      this.state.settings.telegramDailyLimitPerChat > 0
+    ) {
+      const todayPrefix = new Date().toISOString().slice(0, 10);
+      const usedToday = this.state.jobs.filter(
+        (j) =>
+          j.source === 'telegram' &&
+          j.chatId === params.chatId &&
+          j.status !== 'canceled' &&
+          j.createdAt.startsWith(todayPrefix),
+      ).length;
+      if (usedToday >= this.state.settings.telegramDailyLimitPerChat) {
+        throw new QueueCapacityError(
+          `Daily Telegram quota reached (${this.state.settings.telegramDailyLimitPerChat} jobs/day). Quota resets at 00:00 UTC.`,
+        );
+      }
     }
 
     const id = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
@@ -870,6 +1046,18 @@ export class JobManager {
       language: params.language ?? this.state.settings.defaultLanguage,
       requestedFormats,
       subtitleStyle: resolvedStyle,
+      enhanceSpeech:
+        typeof params.enhanceSpeech === 'boolean'
+          ? params.enhanceSpeech
+          : this.state.settings.defaultEnhanceSpeech,
+      task:
+        params.task === 'translate' || params.task === 'transcribe'
+          ? params.task
+          : this.state.settings.defaultTask ?? 'transcribe',
+      initialPrompt:
+        typeof params.initialPrompt === 'string'
+          ? sanitizeInitialPrompt(params.initialPrompt)
+          : sanitizeInitialPrompt(this.state.settings.initialPrompt),
       status: 'queued',
       progress: 0,
       stageDetail: this.state.settings.queuePaused
@@ -929,6 +1117,76 @@ export class JobManager {
     this.addLog('info', 'worker', `Prioritized ${job.fileName} to top of queue.`, job.id);
     this.dispatchAvailableSlots();
     return this.stripSegments(job);
+  }
+
+  public reorderQueuedJob(
+    id: string,
+    action: 'up' | 'down' | 'top' | 'bottom' | 'toggle_priority',
+  ): JobRecord | null {
+    const queued = this.state.jobs
+      .filter((j) => j.status === 'queued')
+      .sort((a, b) => {
+        if (b.priority !== a.priority) return b.priority - a.priority;
+        return a.createdAt.localeCompare(b.createdAt);
+      });
+    const idx = queued.findIndex((j) => j.id === id);
+    if (idx === -1) return null;
+    const target = queued[idx];
+
+    if (action === 'top') {
+      return this.prioritizeJob(id);
+    }
+
+    if (action === 'toggle_priority') {
+      if (target.priority > 0) {
+        target.priority = 0;
+        target.stageDetail = 'Waiting in fair queue';
+        this.addLog('info', 'worker', `Reset ${target.fileName} to normal priority.`, target.id);
+      } else {
+        const maxPriority = queued.reduce((max, j) => Math.max(max, j.priority), 0);
+        target.priority = maxPriority + 1;
+        target.nextRetryAt = null;
+        target.stageDetail = 'High priority in queue';
+        this.addLog('info', 'worker', `Marked ${target.fileName} as high priority.`, target.id);
+      }
+      savePersistedState(this.state);
+      this.broadcast({ type: 'job:updated', payload: this.stripSegments(target) });
+      this.dispatchAvailableSlots();
+      return this.stripSegments(target);
+    }
+
+    const reordered = [...queued];
+    if (action === 'up' && idx > 0) {
+      [reordered[idx - 1], reordered[idx]] = [reordered[idx], reordered[idx - 1]];
+    } else if (action === 'down' && idx < reordered.length - 1) {
+      [reordered[idx], reordered[idx + 1]] = [reordered[idx + 1], reordered[idx]];
+    } else if (action === 'bottom' && idx < reordered.length - 1) {
+      reordered.splice(idx, 1);
+      reordered.push(target);
+    } else {
+      return this.stripSegments(target);
+    }
+
+    // Assign descending integer priorities matching the exact new visual order
+    const topPriority = reordered.length;
+    reordered.forEach((job, i) => {
+      const nextPrio = topPriority - i;
+      if (job.priority !== nextPrio) {
+        job.priority = nextPrio;
+        this.broadcast({ type: 'job:updated', payload: this.stripSegments(job) });
+      }
+    });
+    if (action === 'up') {
+      target.stageDetail = 'Moved earlier in queue';
+    } else if (action === 'down' || action === 'bottom') {
+      target.stageDetail = 'Moved later in queue';
+    }
+
+    savePersistedState(this.state);
+    this.broadcast({ type: 'job:updated', payload: this.stripSegments(target) });
+    this.addLog('info', 'worker', `Reordered ${target.fileName} (${action}).`, target.id);
+    this.dispatchAvailableSlots();
+    return this.stripSegments(target);
   }
 
   private findActiveSlotByJobId(jobId: string): ActiveSlotRuntime | null {
@@ -994,6 +1252,8 @@ export class JobManager {
     overrides?: {
       model?: WhisperModelId;
       language?: string;
+      task?: WhisperTask;
+      enhanceSpeech?: boolean;
       requestedFormats?: SubtitleFormat[];
       telegramMessageId?: number;
     },
@@ -1018,6 +1278,12 @@ export class JobManager {
     }
     if (overrides?.language) {
       job.language = overrides.language;
+    }
+    if (overrides?.task === 'transcribe' || overrides?.task === 'translate') {
+      job.task = overrides.task;
+    }
+    if (typeof overrides?.enhanceSpeech === 'boolean') {
+      job.enhanceSpeech = overrides.enhanceSpeech;
     }
     if (overrides?.requestedFormats && overrides.requestedFormats.length > 0) {
       const filteredRetryFormats = Array.from(
@@ -1058,6 +1324,7 @@ export class JobManager {
     id: string,
     styleOverride: Partial<SubtitleStyle>,
     reburnMp4 = false,
+    exportOptions?: { aspectRatio?: VideoExportAspect; quality?: VideoExportQuality },
   ): Promise<{ job: JobRecord | null; error?: string }> {
     const job = this.state.jobs.find((j) => j.id === id);
     if (!job) return { job: null, error: 'Job not found' };
@@ -1107,9 +1374,16 @@ export class JobManager {
       job.videoHeight = videoHeight;
     }
 
+    const targetDims = reburnMp4
+      ? resolveExportDimensions(exportOptions?.aspectRatio, videoWidth, videoHeight)
+      : { width: videoWidth, height: videoHeight, filterPrefix: '' };
+
     const srtText = formatSrt(segments, nextStyle);
     const vttText = formatVtt(segments, nextStyle);
-    const assText = formatAss(segments, nextStyle, { width: videoWidth, height: videoHeight });
+    const assText = formatAss(segments, nextStyle, {
+      width: targetDims.width,
+      height: targetDims.height,
+    });
     const txtText = formatTxt(segments);
     const jsonText = formatJson(segments, {
       fileName: job.fileName,
@@ -1154,6 +1428,8 @@ export class JobManager {
             width: videoWidth,
             height: videoHeight,
             threads: computeFfmpegThreadBudget(Math.max(1, this.activeSlots.size)),
+            aspectRatio: exportOptions?.aspectRatio,
+            quality: exportOptions?.quality,
           },
         );
       });
@@ -1179,6 +1455,167 @@ export class JobManager {
     );
 
     return { job: { ...job, segments } };
+  }
+
+  public async updateJobSegments(
+    id: string,
+    rawSegments: unknown,
+    reburnMp4 = false,
+  ): Promise<{ job: JobRecord | null; error?: string }> {
+    const job = this.state.jobs.find((j) => j.id === id);
+    if (!job) return { job: null, error: 'Job not found' };
+    if (this.isPendingOrActive(job.status)) {
+      return { job: null, error: 'Cannot edit cues while job is queued or actively running.' };
+    }
+    if (job.status !== 'completed') {
+      return { job: null, error: 'Only completed jobs can be edited.' };
+    }
+    if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+      return { job: null, error: 'At least one subtitle cue is required.' };
+    }
+    if (rawSegments.length > 20_000) {
+      return { job: null, error: 'Too many subtitle cues (max 20,000).' };
+    }
+
+    const sanitized: SubtitleSegment[] = [];
+    for (let i = 0; i < rawSegments.length; i += 1) {
+      const entry = rawSegments[i] as Record<string, unknown> | null;
+      if (!entry || typeof entry !== 'object') {
+        return { job: null, error: `Cue #${i + 1} is invalid.` };
+      }
+      const start = Number(entry.start);
+      const end = Number(entry.end);
+      const text = typeof entry.text === 'string' ? entry.text.trim() : '';
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+        return {
+          job: null,
+          error: `Cue #${i + 1} has invalid timestamps (end must be greater than start).`,
+        };
+      }
+      if (!text) {
+        return { job: null, error: `Cue #${i + 1} text cannot be empty.` };
+      }
+      sanitized.push({
+        index: i + 1,
+        start: Math.round(start * 1000) / 1000,
+        end: Math.round(end * 1000) / 1000,
+        text: text.slice(0, 600),
+      });
+    }
+
+    sanitized.sort((a, b) => a.start - b.start || a.end - b.end);
+    sanitized.forEach((seg, idx) => {
+      seg.index = idx + 1;
+    });
+
+    const sourcePath = this.state.sourcePaths[id];
+    if (reburnMp4) {
+      if (job.mediaType !== 'video') {
+        return { job: null, error: 'MP4 burn-in is only supported for video jobs.' };
+      }
+      if (!this.mediaTools.ffmpegAvailable) {
+        return { job: null, error: 'Local FFmpeg binary is unavailable on host.' };
+      }
+      if (!sourcePath || !fs.existsSync(sourcePath)) {
+        return {
+          job: null,
+          error: 'Source video was deleted after processing. Uncheck MP4 re-burn to save text subtitles.',
+        };
+      }
+    }
+
+    const activeStyle = sanitizeSubtitleStyle(
+      job.subtitleStyle,
+      this.state.settings.defaultSubtitleStyle,
+    );
+    const outDir = getJobOutputDir(job.id);
+    await fsp.mkdir(outDir, { recursive: true });
+    await saveJobSegments(job.id, sanitized);
+    const baseStem = sanitizeFileName(path.parse(job.fileName).name);
+
+    let videoWidth = job.videoWidth ?? null;
+    let videoHeight = job.videoHeight ?? null;
+    let audioCodec: string | null = null;
+    if (reburnMp4 && sourcePath && fs.existsSync(sourcePath)) {
+      const probeRes = await probeMedia(sourcePath, job.mediaType);
+      videoWidth = probeRes.width ?? videoWidth;
+      videoHeight = probeRes.height ?? videoHeight;
+      audioCodec = probeRes.audioCodec;
+      job.videoWidth = videoWidth;
+      job.videoHeight = videoHeight;
+    }
+
+    const refreshedOutputs: JobOutputFile[] = [];
+    const writeTextOutput = async (fmt: SubtitleFormat, content: string): Promise<string> => {
+      const fileName = `${baseStem}${FORMAT_META[fmt].ext}`;
+      const filePath = assertPathInside(outDir, path.join(outDir, fileName));
+      await fsp.writeFile(filePath, content, 'utf8');
+      const st = await fsp.stat(filePath);
+      refreshedOutputs.push({ format: fmt, fileName, sizeBytes: st.size });
+      return filePath;
+    };
+
+    await writeTextOutput('srt', formatSrt(sanitized, activeStyle));
+    await writeTextOutput('vtt', formatVtt(sanitized, activeStyle));
+    const assPath = await writeTextOutput(
+      'ass',
+      formatAss(sanitized, activeStyle, { width: videoWidth, height: videoHeight }),
+    );
+    await writeTextOutput('txt', formatTxt(sanitized));
+    await writeTextOutput(
+      'json',
+      formatJson(sanitized, {
+        fileName: job.fileName,
+        model: job.model,
+        language: job.language,
+        durationSec: job.durationSec,
+        subtitleStyle: activeStyle,
+      }),
+    );
+
+    const existingBurned = job.outputs.find((o) => o.format === 'burned_mp4');
+    if (reburnMp4 && sourcePath) {
+      const burnedName = `${baseStem}_subtitled.mp4`;
+      const burnedPath = assertPathInside(outDir, path.join(outDir, burnedName));
+      await this.ffmpegGate.run(async () => {
+        await burnSubtitlesIntoVideo(
+          sourcePath,
+          assPath,
+          burnedPath,
+          job.durationSec,
+          () => {},
+          undefined,
+          undefined,
+          {
+            audioCodec,
+            width: videoWidth,
+            height: videoHeight,
+            threads: computeFfmpegThreadBudget(Math.max(1, this.activeSlots.size)),
+          },
+        );
+      });
+      const st = await fsp.stat(burnedPath);
+      refreshedOutputs.push({ format: 'burned_mp4', fileName: burnedName, sizeBytes: st.size });
+    } else if (existingBurned) {
+      refreshedOutputs.push(existingBurned);
+    }
+
+    job.segmentCount = sanitized.length;
+    job.outputs = refreshedOutputs;
+    job.stageDetail = reburnMp4
+      ? `Saved ${sanitized.length} edited cues & re-burned MP4`
+      : `Saved ${sanitized.length} edited subtitle cues`;
+
+    savePersistedState(this.state);
+    this.broadcast({ type: 'job:updated', payload: this.stripSegments(job) });
+    this.addLog(
+      'info',
+      'worker',
+      `Saved ${sanitized.length} edited cues for ${job.fileName}${reburnMp4 ? ' (MP4 re-burned)' : ''}.`,
+      job.id,
+    );
+
+    return { job: { ...job, segments: sanitized } };
   }
 
   public async deleteJob(id: string): Promise<boolean> {
@@ -1227,6 +1664,496 @@ export class JobManager {
     savePersistedState(this.state);
     this.addLog('info', 'worker', `Cleared ${toRemove.length} completed/historical job records.`);
     return toRemove.length;
+  }
+
+  public getJobBundleFiles(
+    jobId: string,
+  ): { zipFileName: string; files: Array<{ entryName: string; filePath: string }> } | null {
+    const job = this.state.jobs.find((j) => j.id === jobId);
+    if (!job || job.outputs.length === 0) return null;
+    const outDir = getJobOutputDir(jobId);
+    const files: Array<{ entryName: string; filePath: string }> = [];
+    for (const out of job.outputs) {
+      try {
+        const fullPath = assertPathInside(outDir, path.join(outDir, out.fileName));
+        if (fs.existsSync(fullPath)) {
+          files.push({ entryName: sanitizeFileName(out.fileName), filePath: fullPath });
+        }
+      } catch {
+        // Skip invalid entries
+      }
+    }
+    if (files.length === 0) return null;
+    const baseStem = sanitizeFileName(path.parse(job.fileName).name);
+    return {
+      zipFileName: `${baseStem}_subnest.zip`,
+      files,
+    };
+  }
+
+  public async bulkDeleteJobs(ids: string[]): Promise<{ removed: number }> {
+    const unique = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim()))).slice(0, 50);
+    let removed = 0;
+    for (const id of unique) {
+      if (await this.deleteJob(id)) {
+        removed += 1;
+      }
+    }
+    return { removed };
+  }
+
+  public bulkRetryJobs(ids: string[]): { retried: number; skipped: number } {
+    const unique = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim()))).slice(0, 50);
+    let retried = 0;
+    let skipped = 0;
+    for (const id of unique) {
+      const res = this.retryJob(id);
+      if (res.job) {
+        retried += 1;
+      } else {
+        skipped += 1;
+      }
+    }
+    return { retried, skipped };
+  }
+
+  public getBulkBundleFiles(
+    ids: string[],
+  ): { zipFileName: string; files: Array<{ entryName: string; filePath: string }> } | null {
+    const unique = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim()))).slice(0, 50);
+    const files: Array<{ entryName: string; filePath: string }> = [];
+    for (const id of unique) {
+      const bundle = this.getJobBundleFiles(id);
+      if (!bundle) continue;
+      const job = this.state.jobs.find((j) => j.id === id);
+      const folder = sanitizeFileName(
+        job ? `${path.parse(job.fileName).name}_${id.slice(-4)}` : id,
+      );
+      for (const item of bundle.files) {
+        files.push({ entryName: `${folder}/${item.entryName}`, filePath: item.filePath });
+      }
+    }
+    if (files.length === 0) return null;
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      zipFileName: `subnest_batch_${stamp}.zip`,
+      files,
+    };
+  }
+
+  private async dispatchWebhook(
+    event: 'completed' | 'failed',
+    job: JobRecord,
+    overrideUrl?: string,
+    isTest = false,
+  ): Promise<{ ok: boolean; status?: number; error?: string }> {
+    const rawUrl = overrideUrl !== undefined ? overrideUrl : this.state.settings.webhookUrl;
+    if (!rawUrl || !rawUrl.trim()) {
+      return { ok: false, error: 'No webhook URL configured' };
+    }
+    if (!isTest && !this.state.settings.webhookEvents.includes(event)) {
+      return { ok: false, error: 'Event disabled' };
+    }
+
+    let safeUrl: string;
+    try {
+      safeUrl = normalizeWebhookUrl(rawUrl);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Invalid webhook URL' };
+    }
+
+    const payload = {
+      event: isTest ? 'test' : `job.${event}`,
+      timestamp: new Date().toISOString(),
+      service: 'SubNest',
+      job: {
+        id: job.id,
+        fileName: job.fileName,
+        status: job.status,
+        model: job.model,
+        language: job.language,
+        segmentCount: job.segmentCount,
+        durationSec: job.durationSec,
+        processingMs: job.processingMs,
+        errorMessage: job.errorMessage,
+        outputs: job.outputs.map((o) => o.fileName),
+      },
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(safeUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'SubNest-Webhook/1.0' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+        redirect: 'manual',
+      });
+      if (!res.ok && !(res.status >= 300 && res.status < 400)) {
+        return { ok: false, status: res.status, error: `Webhook returned HTTP ${res.status}` };
+      }
+      return { ok: true, status: res.status };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Webhook delivery failed',
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  public async sendTestWebhook(
+    urlOverride?: string,
+  ): Promise<{ ok: boolean; status?: number; error?: string }> {
+    const sampleJob: JobRecord = {
+      id: 'job_webhook_test',
+      source: 'local_upload',
+      senderName: 'Admin Console',
+      fileName: 'sample_clip.mp4',
+      mediaType: 'video',
+      fileSizeBytes: 1_234_567,
+      durationSec: 42.5,
+      model: this.state.settings.defaultModel,
+      language: this.state.settings.defaultLanguage,
+      requestedFormats: this.state.settings.defaultFormats,
+      status: 'completed',
+      progress: 100,
+      stageDetail: 'Test webhook delivery from SubNest',
+      priority: 0,
+      workerSlot: null,
+      attemptCount: 1,
+      maxAttempts: 1,
+      nextRetryAt: null,
+      lastRetryReason: null,
+      createdAt: new Date().toISOString(),
+      startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      processingMs: 1850,
+      errorMessage: null,
+      segmentCount: 12,
+      outputs: [{ format: 'srt', fileName: 'sample_clip.srt', sizeBytes: 1024 }],
+      sourceDeleted: false,
+    };
+    const result = await this.dispatchWebhook('completed', sampleJob, urlOverride, true);
+    if (result.ok) {
+      this.addLog('info', 'system', `Test webhook delivered successfully (HTTP ${result.status ?? 200}).`);
+    } else {
+      this.addLog('warn', 'system', `Test webhook failed: ${result.error ?? 'Unknown error'}`);
+    }
+    return result;
+  }
+
+  private static readonly WATCH_MEDIA_EXTS = new Set([
+    '.mp4',
+    '.mov',
+    '.mkv',
+    '.webm',
+    '.avi',
+    '.m4v',
+    '.mp3',
+    '.wav',
+    '.m4a',
+    '.ogg',
+    '.oga',
+    '.flac',
+    '.aac',
+    '.opus',
+  ]);
+
+  private static readonly WATCH_VIDEO_EXTS = new Set([
+    '.mp4',
+    '.mov',
+    '.mkv',
+    '.webm',
+    '.avi',
+    '.m4v',
+  ]);
+
+  private async scanWatchFolder(): Promise<void> {
+    if (this.watchScanning || this.shuttingDown || !this.state.settings.watchFolderEnabled) return;
+    this.watchScanning = true;
+    try {
+      const entries = await fsp.readdir(WATCH_DIR, { withFileTypes: true });
+      const now = Date.now();
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const name = entry.name;
+        if (name.startsWith('.') || name.endsWith('.part') || name.endsWith('.tmp')) continue;
+        const ext = path.extname(name).toLowerCase();
+        if (!JobManager.WATCH_MEDIA_EXTS.has(ext)) continue;
+
+        let fullWatchPath: string;
+        try {
+          fullWatchPath = assertPathInside(WATCH_DIR, path.join(WATCH_DIR, name));
+        } catch {
+          continue;
+        }
+
+        let stat: fs.Stats;
+        try {
+          stat = await fsp.stat(fullWatchPath);
+        } catch {
+          continue;
+        }
+        // Skip files still actively being written/copied (modified within last 2.5s)
+        if (now - stat.mtimeMs < 2500 || stat.size === 0) continue;
+
+        const safeName = sanitizeFileName(name);
+        const destName = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${safeName}`;
+        const destPath = assertPathInside(UPLOADS_DIR, path.join(UPLOADS_DIR, destName));
+
+        try {
+          await fsp.rename(fullWatchPath, destPath);
+        } catch {
+          // Cross-device move fallback
+          try {
+            await fsp.copyFile(fullWatchPath, destPath);
+            await fsp.unlink(fullWatchPath);
+          } catch {
+            continue;
+          }
+        }
+
+        try {
+          this.enqueueJob({
+            source: 'local_upload',
+            senderName: 'Watch Folder',
+            fileName: name,
+            mediaType: JobManager.WATCH_VIDEO_EXTS.has(ext) ? 'video' : 'audio',
+            fileSizeBytes: stat.size,
+            localFilePath: destPath,
+          });
+        } catch (err) {
+          // Move back into watch folder if queue is temporarily full, or remove duplicate copy
+          await fsp.rename(destPath, fullWatchPath).catch(() => safeRemoveFile(destPath, UPLOADS_DIR));
+          this.addLog(
+            'warn',
+            'system',
+            `Watch folder skipped ${name}: ${err instanceof Error ? err.message : 'Queue unavailable'}`,
+          );
+          break;
+        }
+      }
+    } catch {
+      // Ignore missing watch folder / transient FS error
+    } finally {
+      this.watchScanning = false;
+    }
+  }
+
+  public async cleanupExpiredJobs(overrideDays?: number): Promise<{ removed: number; freedBytes: number }> {
+    const days =
+      typeof overrideDays === 'number' && Number.isFinite(overrideDays)
+        ? Math.min(365, Math.max(0, Math.round(overrideDays)))
+        : this.state.settings.retentionDays;
+    if (days <= 0) return { removed: 0, freedBytes: 0 };
+
+    const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+    const expired = this.state.jobs.filter((j) => {
+      if (this.isPendingOrActive(j.status)) return false;
+      const stamp = Date.parse(j.completedAt ?? j.createdAt);
+      return Number.isFinite(stamp) && stamp < cutoffMs;
+    });
+
+    if (expired.length === 0) return { removed: 0, freedBytes: 0 };
+
+    let freedBytes = 0;
+    const expiredIds = new Set<string>();
+    for (const job of expired) {
+      expiredIds.add(job.id);
+      const src = this.state.sourcePaths[job.id];
+      if (src) {
+        try {
+          const st = await fsp.stat(src);
+          freedBytes += st.size;
+        } catch {
+          // Ignore missing source
+        }
+        await safeRemoveFile(src, UPLOADS_DIR);
+        delete this.state.sourcePaths[job.id];
+      }
+      for (const out of job.outputs) {
+        freedBytes += out.sizeBytes || 0;
+      }
+      await cleanupJobTempFiles(job.id, false);
+      await safeRemoveJobOutputs(job.id);
+      this.broadcast({ type: 'job:deleted', payload: { id: job.id } });
+    }
+
+    this.state.jobs = this.state.jobs.filter((j) => !expiredIds.has(j.id));
+    savePersistedState(this.state);
+    this.broadcast({ type: 'diagnostics:updated', payload: this.getDiagnostics() });
+    this.addLog(
+      'info',
+      'system',
+      `Retention cleanup removed ${expired.length} job${expired.length === 1 ? '' : 's'} older than ${days} day${days === 1 ? '' : 's'} (~${(freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`,
+    );
+    return { removed: expired.length, freedBytes };
+  }
+
+  public async importSubtitlesJob(params: {
+    subtitleFileName: string;
+    subtitleContent: string;
+    videoFilePath?: string;
+    videoFileName?: string;
+    videoSizeBytes?: number;
+    requestedFormats?: SubtitleFormat[];
+    subtitleStyle?: Partial<SubtitleStyle>;
+  }): Promise<JobRecord> {
+    const segments = parseSrtOrVtt(params.subtitleContent);
+    const id = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const hasVideo = Boolean(params.videoFilePath && fs.existsSync(params.videoFilePath));
+    const displayName = sanitizeFileName(
+      params.videoFileName || params.subtitleFileName || 'imported_subtitles.srt',
+    );
+    const baseStem = sanitizeFileName(path.parse(displayName).name);
+    const resolvedStyle = sanitizeSubtitleStyle(
+      params.subtitleStyle,
+      this.state.settings.defaultSubtitleStyle,
+    );
+
+    const filteredFormats =
+      params.requestedFormats && params.requestedFormats.length > 0
+        ? Array.from(new Set(params.requestedFormats.filter((f) => VALID_FORMATS.includes(f))))
+        : [...this.state.settings.defaultFormats];
+    if (!filteredFormats.includes('srt')) {
+      filteredFormats.unshift('srt');
+    }
+
+    let durationSec: number | null =
+      segments.length > 0 ? Math.round(segments[segments.length - 1].end * 100) / 100 : null;
+    let videoWidth: number | null = null;
+    let videoHeight: number | null = null;
+    let audioCodec: string | null = null;
+
+    if (hasVideo && params.videoFilePath) {
+      const safeVideo = assertPathInside(UPLOADS_DIR, params.videoFilePath);
+      const probe = await probeMedia(safeVideo, 'video');
+      durationSec = probe.durationSec ?? durationSec;
+      videoWidth = probe.width;
+      videoHeight = probe.height;
+      audioCodec = probe.audioCodec;
+    }
+
+    const outDir = getJobOutputDir(id);
+    await fsp.mkdir(outDir, { recursive: true });
+    await saveJobSegments(id, segments);
+
+    const outputs: JobOutputFile[] = [];
+    const writeTextOutput = async (fmt: SubtitleFormat, content: string): Promise<string> => {
+      const fileName = `${baseStem}${FORMAT_META[fmt].ext}`;
+      const filePath = assertPathInside(outDir, path.join(outDir, fileName));
+      await fsp.writeFile(filePath, content, 'utf8');
+      const st = await fsp.stat(filePath);
+      outputs.push({ format: fmt, fileName, sizeBytes: st.size });
+      return filePath;
+    };
+
+    await writeTextOutput('srt', formatSrt(segments, resolvedStyle));
+    await writeTextOutput('vtt', formatVtt(segments, resolvedStyle));
+    const assPath = await writeTextOutput(
+      'ass',
+      formatAss(segments, resolvedStyle, { width: videoWidth, height: videoHeight }),
+    );
+    await writeTextOutput('txt', formatTxt(segments));
+    await writeTextOutput(
+      'json',
+      formatJson(segments, {
+        fileName: displayName,
+        model: 'imported',
+        language: 'auto',
+        durationSec,
+        subtitleStyle: resolvedStyle,
+      }),
+    );
+
+    if (
+      hasVideo &&
+      params.videoFilePath &&
+      filteredFormats.includes('burned_mp4') &&
+      this.mediaTools.ffmpegAvailable
+    ) {
+      const burnedName = `${baseStem}_subtitled.mp4`;
+      const burnedPath = assertPathInside(outDir, path.join(outDir, burnedName));
+      await this.ffmpegGate.run(async () => {
+        await burnSubtitlesIntoVideo(
+          assertPathInside(UPLOADS_DIR, params.videoFilePath!),
+          assPath,
+          burnedPath,
+          durationSec,
+          () => {},
+          undefined,
+          undefined,
+          {
+            audioCodec,
+            width: videoWidth,
+            height: videoHeight,
+            threads: computeFfmpegThreadBudget(Math.max(1, this.activeSlots.size)),
+          },
+        );
+      });
+      const st = await fsp.stat(burnedPath);
+      outputs.push({ format: 'burned_mp4', fileName: burnedName, sizeBytes: st.size });
+    }
+
+    const nowIso = new Date().toISOString();
+    let sourceDeleted = !hasVideo;
+    if (hasVideo && params.videoFilePath) {
+      const safeVideo = assertPathInside(UPLOADS_DIR, params.videoFilePath);
+      if (this.state.settings.autoDeleteSourceMedia) {
+        const removed = await safeRemoveFile(safeVideo, UPLOADS_DIR);
+        sourceDeleted = removed;
+      } else {
+        this.state.sourcePaths[id] = safeVideo;
+      }
+    }
+
+    const job: JobRecord = {
+      id,
+      source: 'local_upload',
+      senderName: 'Subtitle Import',
+      fileName: displayName,
+      mediaType: hasVideo ? 'video' : 'audio',
+      fileSizeBytes: params.videoSizeBytes ?? Buffer.byteLength(params.subtitleContent, 'utf8'),
+      durationSec,
+      videoWidth,
+      videoHeight,
+      model: 'imported',
+      language: 'auto',
+      task: 'transcribe',
+      requestedFormats: filteredFormats,
+      subtitleStyle: resolvedStyle,
+      status: 'completed',
+      progress: 100,
+      stageDetail: `Imported ${segments.length} cues${outputs.some((o) => o.format === 'burned_mp4') ? ' & burned MP4' : ' (no Whisper run)'}`,
+      priority: 0,
+      workerSlot: null,
+      attemptCount: 1,
+      maxAttempts: 1,
+      nextRetryAt: null,
+      lastRetryReason: null,
+      createdAt: nowIso,
+      startedAt: nowIso,
+      completedAt: nowIso,
+      processingMs: 0,
+      errorMessage: null,
+      segmentCount: segments.length,
+      outputs,
+      sourceDeleted,
+    };
+
+    this.state.jobs.unshift(job);
+    savePersistedState(this.state);
+    this.broadcast({ type: 'job:created', payload: this.stripSegments(job) });
+    this.addLog(
+      'info',
+      'worker',
+      `Imported ${segments.length} cues from ${params.subtitleFileName}${hasVideo ? ` with video ${displayName}` : ''}.`,
+      job.id,
+    );
+    return { ...job, segments };
   }
 
   private getEffectiveConcurrencyCap(): number {
@@ -1444,19 +2371,22 @@ export class JobManager {
           );
         }
 
+        const useSpeechEnhance = job.enhanceSpeech !== false;
         const maxPcmBytes = (this.state.settings.maxDurationMinutes * 60 + 30) * 16_000 * 4;
         const extracted = await extractAudioToPcmFile(sourcePath, pcmTempPath, {
           durationSec: job.durationSec,
           signal,
           maxOutputBytes: maxPcmBytes,
           threads: computeFfmpegThreadBudget(this.activeSlots.size),
-          enhanceSpeech: true,
+          enhanceSpeech: useSpeechEnhance,
           onProgress: (extPct) => {
             const mapped = 10 + Math.round((extPct / 100) * 10);
             updateProgress(
               'extracting',
               mapped,
-              `Extracting & conditioning 16kHz speech audio (${extPct}%)...`,
+              useSpeechEnhance
+                ? `Extracting & conditioning 16kHz speech audio (${extPct}%)...`
+                : `Extracting raw 16kHz audio (${extPct}%)...`,
             );
           },
         });
@@ -1478,7 +2408,7 @@ export class JobManager {
         21,
         `Waiting for local Whisper ONNX engine${modelDef && modelDef.minRamGb >= 2.5 ? ' (high-scale)' : ''}...`,
       );
-      const { segments, durationSec } = await this.whisperGate.run(async () => {
+      const { segments, durationSec, detectedLanguage } = await this.whisperGate.run(async () => {
         updateProgress('loading_model', 24, `Initializing local ${job.model} ONNX weights...`, true);
         let lastDiagBroadcast = 0;
 
@@ -1486,6 +2416,8 @@ export class JobManager {
           return await transcribePcmFile(pcmResult.pcmPath, pcmResult.sampleCount, {
             modelId: job.model,
             language: job.language,
+            task: job.task ?? 'transcribe',
+            initialPrompt: job.initialPrompt || undefined,
             durationSec: job.durationSec ?? pcmResult.durationSec,
             maxCharsPerLine: jobStyle.maxCharsPerLine,
             maxLines: jobStyle.maxLines,
@@ -1514,6 +2446,9 @@ export class JobManager {
       if (signal.aborted) throw new Error('Job canceled');
       job.durationSec = durationSec;
       job.segmentCount = segments.length;
+      if (detectedLanguage) {
+        job.detectedLanguage = detectedLanguage;
+      }
 
       // Externalize segments to per-job JSON file so state.json stays tiny on heavy workloads
       await saveJobSegments(job.id, segments);
@@ -1534,7 +2469,7 @@ export class JobManager {
       const jsonText = formatJson(segments, {
         fileName: job.fileName,
         model: job.model,
-        language: job.language,
+        language: detectedLanguage && job.language === 'auto' ? detectedLanguage : job.language,
         durationSec: job.durationSec,
         subtitleStyle: jobStyle,
       });
@@ -1673,6 +2608,10 @@ export class JobManager {
           card.replyMarkup,
         );
       }
+
+      if (this.state.settings.webhookUrl && this.state.settings.webhookEvents.includes('completed')) {
+        void this.dispatchWebhook('completed', job);
+      }
     } catch (err) {
       await safeRemoveFile(pcmTempPath, TMP_DIR);
 
@@ -1753,6 +2692,10 @@ export class JobManager {
               card.text,
               card.replyMarkup,
             );
+          }
+
+          if (this.state.settings.webhookUrl && this.state.settings.webhookEvents.includes('failed')) {
+            void this.dispatchWebhook('failed', job);
           }
         }
       }

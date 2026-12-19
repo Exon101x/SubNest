@@ -5,9 +5,13 @@ import type {
   JobRecord,
   QueueSnapshot,
   SubtitleFormat,
+  SubtitleSegment,
   SubtitleStyle,
   SystemDiagnostics,
+  VideoExportAspect,
+  VideoExportQuality,
   WhisperModelId,
+  WhisperTask,
 } from '../shared/types.ts';
 
 export interface AuthStatusResponse {
@@ -97,6 +101,9 @@ export const api = {
       language: string;
       formats: SubtitleFormat[];
       subtitleStyle?: SubtitleStyle;
+      enhanceSpeech?: boolean;
+      task?: WhisperTask;
+      initialPrompt?: string;
       onUploadProgress?: (pct: number) => void;
     },
   ): Promise<{ job: JobRecord }> {
@@ -108,6 +115,15 @@ export const api = {
       form.append('formats', JSON.stringify(params.formats));
       if (params.subtitleStyle) {
         form.append('subtitleStyle', JSON.stringify(params.subtitleStyle));
+      }
+      if (typeof params.enhanceSpeech === 'boolean') {
+        form.append('enhanceSpeech', String(params.enhanceSpeech));
+      }
+      if (params.task) {
+        form.append('task', params.task);
+      }
+      if (params.initialPrompt && params.initialPrompt.trim()) {
+        form.append('initialPrompt', params.initialPrompt.trim());
       }
 
       const xhr = new XMLHttpRequest();
@@ -165,8 +181,111 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
+  async downloadJobBundle(
+    token: string | null,
+    jobId: string,
+    fallbackZipName: string,
+  ): Promise<void> {
+    const res = await fetch(
+      `/api/jobs/${encodeURIComponent(jobId)}/bundle.zip`,
+      { headers: buildHeaders(token) },
+    );
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `ZIP download failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fallbackZipName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
+  importSubtitles(
+    token: string | null,
+    params: {
+      subtitleFile: File;
+      videoFile?: File | null;
+      formats: SubtitleFormat[];
+      subtitleStyle?: SubtitleStyle;
+      onUploadProgress?: (pct: number) => void;
+    },
+  ): Promise<{ job: JobRecord }> {
+    return new Promise((resolve, reject) => {
+      const form = new FormData();
+      form.append('subtitles', params.subtitleFile, params.subtitleFile.name);
+      if (params.videoFile) {
+        form.append('media', params.videoFile, params.videoFile.name);
+      }
+      form.append('formats', JSON.stringify(params.formats));
+      if (params.subtitleStyle) {
+        form.append('subtitleStyle', JSON.stringify(params.subtitleStyle));
+      }
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/jobs/import-subtitles');
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && params.onUploadProgress) {
+          params.onUploadProgress(Math.round((evt.loaded / evt.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}') as { job?: JobRecord; error?: string };
+          if (xhr.status >= 200 && xhr.status < 300 && parsed.job) {
+            resolve({ job: parsed.job });
+          } else {
+            reject(new Error(parsed.error || `Subtitle import failed (${xhr.status})`));
+          }
+        } catch {
+          reject(new Error(`Subtitle import failed (${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error while importing subtitles'));
+      xhr.send(form);
+    });
+  },
+
   prioritizeJob(token: string | null, id: string): Promise<{ job: JobRecord }> {
     return requestJson(`/api/jobs/${encodeURIComponent(id)}/prioritize`, token, { method: 'POST' });
+  },
+
+  reorderJob(
+    token: string | null,
+    id: string,
+    action: 'up' | 'down' | 'top' | 'bottom' | 'toggle_priority',
+  ): Promise<{ job: JobRecord }> {
+    return requestJson(`/api/jobs/${encodeURIComponent(id)}/reorder`, token, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  },
+
+  getJobMediaToken(
+    token: string | null,
+    id: string,
+  ): Promise<{ token: string; url: string; mediaType: 'video' | 'audio' | 'voice'; mime: string }> {
+    return requestJson(`/api/jobs/${encodeURIComponent(id)}/media-token`, token, {
+      method: 'POST',
+    });
+  },
+
+  updateJobSegments(
+    token: string | null,
+    id: string,
+    payload: { segments: SubtitleSegment[]; reburnMp4?: boolean },
+  ): Promise<JobDetailResponse> {
+    return requestJson<JobDetailResponse>(`/api/jobs/${encodeURIComponent(id)}/segments`, token, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
   },
 
   cancelJob(token: string | null, id: string): Promise<{ job: JobRecord }> {
@@ -176,7 +295,13 @@ export const api = {
   retryJob(
     token: string | null,
     id: string,
-    overrides?: { model?: WhisperModelId; language?: string; requestedFormats?: SubtitleFormat[] },
+    overrides?: {
+      model?: WhisperModelId;
+      language?: string;
+      task?: WhisperTask;
+      enhanceSpeech?: boolean;
+      requestedFormats?: SubtitleFormat[];
+    },
   ): Promise<{ job: JobRecord }> {
     return requestJson(`/api/jobs/${encodeURIComponent(id)}/retry`, token, {
       method: 'POST',
@@ -187,7 +312,12 @@ export const api = {
   restyleJob(
     token: string | null,
     id: string,
-    payload: { subtitleStyle: Partial<SubtitleStyle>; reburnMp4?: boolean },
+    payload: {
+      subtitleStyle: Partial<SubtitleStyle>;
+      reburnMp4?: boolean;
+      aspectRatio?: VideoExportAspect;
+      quality?: VideoExportQuality;
+    },
   ): Promise<JobDetailResponse> {
     return requestJson<JobDetailResponse>(`/api/jobs/${encodeURIComponent(id)}/restyle`, token, {
       method: 'POST',
@@ -201,6 +331,69 @@ export const api = {
 
   clearHistory(token: string | null): Promise<{ removed: number }> {
     return requestJson('/api/jobs/clear-history', token, { method: 'POST' });
+  },
+
+  bulkDeleteJobs(token: string | null, ids: string[]): Promise<{ removed: number }> {
+    return requestJson('/api/jobs/bulk-delete', token, {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
+  bulkRetryJobs(
+    token: string | null,
+    ids: string[],
+  ): Promise<{ retried: number; skipped: number }> {
+    return requestJson('/api/jobs/bulk-retry', token, {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
+  async downloadBulkZip(token: string | null, ids: string[]): Promise<void> {
+    const res = await fetch('/api/jobs/bulk-zip', {
+      method: 'POST',
+      headers: buildHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ ids }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Batch ZIP download failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.download = `subnest_batch_${stamp}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
+  clearLogs(token: string | null): Promise<{ ok: boolean }> {
+    return requestJson('/api/logs', token, { method: 'DELETE' });
+  },
+
+  testWebhook(
+    token: string | null,
+    webhookUrl?: string,
+  ): Promise<{ ok: boolean; status?: number; error?: string }> {
+    return requestJson('/api/webhooks/test', token, {
+      method: 'POST',
+      body: JSON.stringify(webhookUrl !== undefined ? { webhookUrl } : {}),
+    });
+  },
+
+  cleanupExpiredJobs(
+    token: string | null,
+    days?: number,
+  ): Promise<{ removed: number; freedBytes: number }> {
+    return requestJson('/api/jobs/cleanup', token, {
+      method: 'POST',
+      body: JSON.stringify(typeof days === 'number' ? { days } : {}),
+    });
   },
 
   pauseQueue(token: string | null): Promise<{ settings: BotSettings }> {

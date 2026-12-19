@@ -1,19 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Bell,
   History,
   Lock,
   Menu,
   Palette,
   Pause,
   Play,
+  Search,
   Settings2,
   Terminal,
   Upload,
   X,
 } from 'lucide-react';
 import { useConsoleStore } from './hooks/useConsoleStore.ts';
+import { useMotionPreference } from './hooks/useMotionPreference.ts';
 import { useTheme } from './hooks/useTheme.ts';
 import { QueueMonitorView } from './components/QueueMonitorView.tsx';
 import { JobHistoryView } from './components/JobHistoryView.tsx';
@@ -25,6 +28,10 @@ import { SubtitleInspectorDrawer } from './components/SubtitleInspectorDrawer.ts
 import { PasscodeGate } from './components/PasscodeGate.tsx';
 import { AppFooter } from './components/AppFooter.tsx';
 import { ThemeToggle } from './components/ThemeToggle.tsx';
+import { PipCompanion } from './components/PipCompanion.tsx';
+import { PipMascot } from './components/PipMascot.tsx';
+import { CommandPalette } from './components/CommandPalette.tsx';
+import { ConfettiBurst } from './components/ConfettiBurst.tsx';
 import { api } from './lib/api.ts';
 import { LOAD_WARNING_THRESHOLD_PCT } from './lib/etrEstimator.ts';
 import { isActiveJobStatus } from './lib/formatters.ts';
@@ -47,12 +54,23 @@ const NAV_ITEMS: ReadonlyArray<{
 export default function App() {
   const store = useConsoleStore();
   const { theme, toggleTheme } = useTheme();
+  const { reducedMotion, toggleMotion } = useMotionPreference();
   const [activeTab, setActiveTab] = useState<NavTab>('queue');
   const [uploadOpen, setUploadOpen] = useState(false);
   const [inspectJobId, setInspectJobId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [warningDismissed, setWarningDismissed] = useState(false);
   const [bannerQueueBusy, setBannerQueueBusy] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [confettiKey, setConfettiKey] = useState(0);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('subnest_desktop_notify') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const prevJobCountsRef = useRef<{ completed: number; failed: number } | null>(null);
 
   const cpuPct = store.diagnostics?.cpuUsagePct ?? 0;
   const memPct = store.diagnostics?.hostMemoryUsedPct ?? 0;
@@ -81,6 +99,75 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [mobileNavOpen]);
+
+  // Global Cmd/Ctrl+K shortcut for quick command palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Desktop browser notifications on background job completion/failure
+  useEffect(() => {
+    const completed = store.jobs.filter((j) => j.status === 'completed').length;
+    const failed = store.jobs.filter((j) => j.status === 'failed').length;
+    const prev = prevJobCountsRef.current;
+    prevJobCountsRef.current = { completed, failed };
+    if (!prev || !notificationsEnabled) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (!document.hidden) return;
+
+    if (failed > prev.failed) {
+      new Notification('SubNest — Job failed', {
+        body: 'One of your Whisper jobs encountered an error. Open SubNest to inspect.',
+      });
+    } else if (completed > prev.completed) {
+      new Notification('SubNest — Subtitles ready', {
+        body: 'A Whisper transcription finished and is ready to review or download.',
+      });
+    }
+  }, [store.jobs, notificationsEnabled]);
+
+  const handleToggleNotifications = async () => {
+    if (typeof Notification === 'undefined') {
+      store.pushToast('info', 'Desktop notifications are not supported in this browser.');
+      return;
+    }
+    if (notificationsEnabled) {
+      setNotificationsEnabled(false);
+      try {
+        window.localStorage.setItem('subnest_desktop_notify', '0');
+      } catch {
+        // Ignore storage errors
+      }
+      store.pushToast('info', 'Desktop notifications turned off.');
+      return;
+    }
+    try {
+      const permission =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
+      if (permission === 'granted') {
+        setNotificationsEnabled(true);
+        try {
+          window.localStorage.setItem('subnest_desktop_notify', '1');
+        } catch {
+          // Ignore storage errors
+        }
+        store.pushToast('success', 'Desktop notifications enabled for background jobs.');
+      } else {
+        store.pushToast('info', 'Notification permission was denied by the browser.');
+      }
+    } catch {
+      store.pushToast('error', 'Could not enable desktop notifications.');
+    }
+  };
 
   const handleBannerToggleQueue = async () => {
     if (!store.settings || bannerQueueBusy) return;
@@ -322,10 +409,10 @@ export default function App() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
           <div
-            className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-[1px] dark:bg-black/65"
+            className="sn-backdrop-in fixed inset-0 bg-[#0F172A]/40 backdrop-blur-[1px] dark:bg-black/65"
             onClick={() => setMobileNavOpen(false)}
           />
-          <aside className="relative z-10 h-full w-[min(84vw,288px)] border-r border-[#E2E8F0] bg-[#FFFFFF] shadow-xl dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <aside className="sn-drawer-left-in relative z-10 h-full w-[min(84vw,288px)] border-r border-[#E2E8F0] bg-[#FFFFFF] shadow-xl dark:border-[#1E293B] dark:bg-[#0F172A]">
             {sidebarContent}
           </aside>
         </div>
@@ -359,11 +446,45 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open quick command palette"
+              title="Quick commands (Ctrl+K)"
+              className="inline-flex h-10 items-center gap-2 whitespace-nowrap shrink-0 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 text-xs text-[#64748B] transition-colors hover:border-[#CBD5E1] hover:text-[#0F172A] sm:h-9 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Commands</span>
+              <kbd className="hidden rounded border border-[#E2E8F0] bg-[#FFFFFF] px-1 py-0.5 font-mono text-[10px] leading-none text-[#64748B] md:inline dark:border-[#475569] dark:bg-[#0F172A] dark:text-[#94A3B8]">
+                ⌘K
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleToggleNotifications()}
+              aria-label={
+                notificationsEnabled
+                  ? 'Disable desktop notifications'
+                  : 'Enable desktop notifications'
+              }
+              title={
+                notificationsEnabled
+                  ? 'Desktop notifications on'
+                  : 'Enable desktop notifications'
+              }
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md border transition-colors sm:h-9 sm:w-9 ${
+                notificationsEnabled
+                  ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] dark:border-[#1E3A8A] dark:bg-[#1E3A5F]/60 dark:text-[#60A5FA]'
+                  : 'border-transparent text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
+              }`}
+            >
+              <Bell className="h-4 w-4" />
+            </button>
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <button
               type="button"
               onClick={() => setUploadOpen(true)}
-              className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-[#0F172A] px-3 text-xs font-medium text-white transition-colors hover:bg-[#1E293B] sm:h-9 sm:px-3.5 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+              className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-[#0F172A] px-3 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#1E293B] active:scale-[0.97] sm:h-9 sm:px-3.5 dark:bg-[#F8FAFC] dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
             >
               <Upload className="h-3.5 w-3.5" />
               <span className="sm:hidden">Upload</span>
@@ -376,7 +497,7 @@ export default function App() {
         {highLoadActive && !warningDismissed && (
           <div
             role="alert"
-            className="border-b border-[#F59E0B] bg-[#FFFBEB] px-3.5 py-2.5 text-[#92400E] sm:px-5 md:px-6 lg:px-8 dark:border-[#B45309] dark:bg-[#451A03]/50 dark:text-[#FDE68A]"
+            className="sn-banner-in border-b border-[#F59E0B] bg-[#FFFBEB] px-3.5 py-2.5 text-[#92400E] sm:px-5 md:px-6 lg:px-8 dark:border-[#B45309] dark:bg-[#451A03]/50 dark:text-[#FDE68A]"
           >
             <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-2.5 2xl:max-w-[1440px]">
               <div className="flex min-w-0 items-start gap-2 text-xs sm:items-center sm:gap-2.5">
@@ -435,12 +556,18 @@ export default function App() {
         <main className="mx-auto w-full max-w-[1280px] flex-1 px-3.5 py-4 sm:px-5 sm:py-5 md:px-6 md:py-6 lg:px-8 2xl:max-w-[1440px]">
           {store.loading ? (
             <div className="space-y-4">
+              <div className="flex flex-col items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] py-6 text-center dark:border-[#1E293B] dark:bg-[#0F172A]">
+                <PipMascot mood="listening" size="md" decorative={false} label="Loading SubNest console" />
+                <p className="mt-2 text-xs font-medium text-[#475569] dark:text-[#94A3B8]">
+                  Warming up the nest...
+                </p>
+              </div>
               <div className="h-24 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]" />
               <div className="h-52 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]" />
               <div className="h-48 w-full animate-pulse rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]" />
             </div>
           ) : (
-            <>
+            <div key={activeTab} className="sn-view-enter">
               {activeTab === 'queue' && (
                 <QueueMonitorView
                   jobs={store.jobs}
@@ -486,10 +613,12 @@ export default function App() {
               {activeTab === 'logs' && (
                 <ActivityLogView
                   logs={store.logs}
+                  authToken={store.authToken}
                   onInspectJob={(id) => setInspectJobId(id)}
+                  onToast={store.pushToast}
                 />
               )}
-            </>
+            </div>
           )}
         </main>
 
@@ -518,6 +647,52 @@ export default function App() {
         onActionError={(msg) => store.pushToast('error', msg)}
       />
 
+      {/* Quick Command Palette (Ctrl/Cmd+K) */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        jobs={store.jobs}
+        theme={theme}
+        queuePaused={Boolean(store.settings?.queuePaused)}
+        notificationsEnabled={notificationsEnabled}
+        reducedMotion={reducedMotion}
+        onNavigate={(tab) => setActiveTab(tab)}
+        onOpenUpload={() => setUploadOpen(true)}
+        onToggleQueue={() => void handleBannerToggleQueue()}
+        onToggleTheme={toggleTheme}
+        onToggleNotifications={() => void handleToggleNotifications()}
+        onToggleMotion={() => {
+          toggleMotion();
+          store.pushToast(
+            'info',
+            reducedMotion ? 'Animations turned on.' : 'Animations reduced for calmer motion.',
+          );
+        }}
+        onInspectJob={(id) => setInspectJobId(id)}
+      />
+
+      {/* Celebratory Confetti Overlay */}
+      <ConfettiBurst burstKey={confettiKey} reducedMotion={reducedMotion} />
+
+      {/* Interactive Corner Mascot Companion */}
+      <PipCompanion
+        jobs={store.jobs}
+        settings={store.settings}
+        loading={store.loading}
+        highLoadActive={highLoadActive}
+        uploadOpen={uploadOpen}
+        toasts={store.toasts}
+        reducedMotion={reducedMotion}
+        onToggleMotion={() => {
+          toggleMotion();
+          store.pushToast(
+            'info',
+            reducedMotion ? 'Animations turned on.' : 'Animations reduced for calmer motion.',
+          );
+        }}
+        onCelebrate={() => setConfettiKey((k) => k + 1)}
+      />
+
       {/* Responsive Toast Stack (safe insets on narrow phones) */}
       {store.toasts.length > 0 && (
         <div
@@ -527,7 +702,7 @@ export default function App() {
           {store.toasts.map((toast) => (
             <div
               key={toast.id}
-              className={`flex items-center justify-between gap-3 rounded-md border px-4 py-3 text-xs shadow-sm ${
+              className={`sn-toast-in flex items-center justify-between gap-3 rounded-md border px-4 py-3 text-xs shadow-sm ${
                 toast.tone === 'error'
                   ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] dark:border-[#7F1D1D] dark:bg-[#450A0A] dark:text-[#FCA5A5]'
                   : toast.tone === 'success'

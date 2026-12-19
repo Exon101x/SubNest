@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Code2, RotateCcw, Save } from 'lucide-react';
-import type { BotSettings, SubtitleAlignment, SubtitleStyle } from '../shared/types.ts';
+import { BookmarkPlus, Check, Code2, RotateCcw, Save, Trash2 } from 'lucide-react';
+import type {
+  BotSettings,
+  CustomStylePreset,
+  SubtitleAlignment,
+  SubtitleStyle,
+  WatermarkPosition,
+} from '../shared/types.ts';
 import {
   DEFAULT_SUBTITLE_STYLE,
   getAlignmentLabel,
@@ -22,7 +28,14 @@ interface SubtitleStyleStudioViewProps {
 }
 
 const TEXT_SWATCHES = ['#FFFFFF', '#FDE047', '#38BDF8', '#4ADE80', '#F8FAFC'];
+const HIGHLIGHT_SWATCHES = ['#FDE047', '#38BDF8', '#4ADE80', '#FB7185', '#FFFFFF'];
 const BACKDROP_SWATCHES = ['#000000', '#0F172A', '#1E293B', '#18181B'];
+const WATERMARK_POSITIONS: ReadonlyArray<{ id: WatermarkPosition; label: string }> = [
+  { id: 'tl', label: 'Top Left' },
+  { id: 'tr', label: 'Top Right' },
+  { id: 'bl', label: 'Bottom Left' },
+  { id: 'br', label: 'Bottom Right' },
+];
 
 const ALIGNMENT_GRID: ReadonlyArray<{ id: SubtitleAlignment; short: string }> = [
   { id: 7, short: 'TL' },
@@ -70,7 +83,14 @@ export function SubtitleStyleStudioView({
     'Local Whisper transcribes speech on-device, then renders crisp styled captions without cloud uploads.',
   );
   const [saving, setSaving] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
   const [codeTab, setCodeTab] = useState<'ass' | 'vtt' | null>(null);
+
+  const customPresets = useMemo<CustomStylePreset[]>(
+    () => settings?.customStylePresets ?? [],
+    [settings?.customStylePresets],
+  );
 
   useEffect(() => {
     setDraft(savedStyle);
@@ -93,6 +113,48 @@ export function SubtitleStyleStudioView({
     setDraft(getPresetStyle(id));
   };
 
+  const handleSaveCustomPreset = async () => {
+    const trimmed = newPresetName.trim().slice(0, 40);
+    if (!trimmed || savingPreset) return;
+    if (customPresets.length >= 24) {
+      onToast('error', 'Maximum of 24 saved custom presets reached.');
+      return;
+    }
+    setSavingPreset(true);
+    try {
+      const id = `cp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const entry: CustomStylePreset = {
+        id,
+        name: trimmed,
+        style: { ...sanitizeSubtitleStyle(draft, DEFAULT_SUBTITLE_STYLE), presetId: 'custom' },
+      };
+      await api.updateSettings(authToken, {
+        customStylePresets: [...customPresets, entry],
+      });
+      setNewPresetName('');
+      onToast('success', `Saved preset "${trimmed}".`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to save custom preset');
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleDeleteCustomPreset = async (preset: CustomStylePreset) => {
+    if (savingPreset) return;
+    setSavingPreset(true);
+    try {
+      await api.updateSettings(authToken, {
+        customStylePresets: customPresets.filter((p) => p.id !== preset.id),
+      });
+      onToast('info', `Deleted preset "${preset.name}".`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to delete custom preset');
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
   const handleSave = async () => {
     if (saving || !isDirty) return;
     setSaving(true);
@@ -108,7 +170,9 @@ export function SubtitleStyleStudioView({
 
   const generatedStyleSnippet = useMemo(() => {
     if (codeTab === 'ass') {
-      const primary = hexToAssColor(draft.textColor, 100);
+      const isKaraoke = draft.highlightMode === 'karaoke';
+      const primary = hexToAssColor(isKaraoke ? (draft.highlightColor || '#FDE047') : draft.textColor, 100);
+      const secondary = hexToAssColor(draft.textColor, 100);
       const outline =
         draft.backgroundMode === 'box'
           ? hexToAssColor(draft.backgroundColor, draft.backgroundOpacity)
@@ -119,10 +183,22 @@ export function SubtitleStyleStudioView({
           : hexToAssColor(draft.outlineColor, 72);
       const borderStyle = draft.backgroundMode === 'box' ? 3 : 1;
       const assFontSize = Math.round(draft.fontSize * 2);
-      return [
+      const lines = [
         '[V4+ Styles]',
-        `Style: Default,${draft.fontFamily},${assFontSize},${primary},${primary},${outline},${back},${draft.bold ? -1 : 0},${draft.italic ? -1 : 0},0,0,100,100,0,0,${borderStyle},${draft.backgroundMode === 'box' ? 8 : draft.outlineWidth},${draft.backgroundMode === 'box' ? 0 : draft.shadowDepth},${draft.alignment},${draft.marginH},${draft.marginH},${draft.marginV},1`,
-      ].join('\n');
+        `Style: Default,${draft.fontFamily},${assFontSize},${primary},${secondary},${outline},${back},${draft.bold ? -1 : 0},${draft.italic ? -1 : 0},0,0,100,100,0,0,${borderStyle},${draft.backgroundMode === 'box' ? 8 : draft.outlineWidth},${draft.backgroundMode === 'box' ? 0 : draft.shadowDepth},${draft.alignment},${draft.marginH},${draft.marginH},${draft.marginV},1`,
+      ];
+      if ((draft.watermarkText ?? '').trim()) {
+        const wmPos = draft.watermarkPosition ?? 'tr';
+        const wmAlign = wmPos === 'tl' ? 7 : wmPos === 'bl' ? 1 : wmPos === 'br' ? 3 : 9;
+        const wmColor = hexToAssColor('#FFFFFF', draft.watermarkOpacity ?? 65);
+        lines.push(
+          `Style: Watermark,${draft.fontFamily},28,${wmColor},${wmColor},&H60000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,${wmAlign},32,32,28,1`,
+        );
+      }
+      if (isKaraoke) {
+        lines.push('; Events emit word-timed {\\kf<cs>} karaoke sweep tags');
+      }
+      return lines.join('\n');
     }
 
     if (codeTab === 'vtt') {
@@ -299,6 +375,69 @@ export function SubtitleStyleStudioView({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Saved Custom Presets */}
+            <div className="mt-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveCustomPreset();
+                    }
+                  }}
+                  maxLength={40}
+                  placeholder="Save current style as preset..."
+                  className="min-h-[38px] flex-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveCustomPreset()}
+                  disabled={savingPreset || !newPresetName.trim()}
+                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5" />
+                  Save Preset
+                </button>
+              </div>
+
+              {customPresets.length > 0 && (
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {customPresets.map((preset) => (
+                    <div
+                      key={preset.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 dark:border-[#1E293B] dark:bg-[#1E293B]/60"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setDraft(sanitizeSubtitleStyle(preset.style, DEFAULT_SUBTITLE_STYLE))}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <p className="truncate text-xs font-medium text-[#0F172A] hover:text-[#2563EB] dark:text-[#F8FAFC] dark:hover:text-[#60A5FA]">
+                          {preset.name}
+                        </p>
+                        <p className="truncate font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                          {preset.style.fontFamily} · {preset.style.fontSize}px
+                          {preset.style.highlightMode === 'karaoke' ? ' · Karaoke' : ''}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteCustomPreset(preset)}
+                        disabled={savingPreset}
+                        aria-label={`Delete preset ${preset.name}`}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#64748B] transition-colors hover:bg-[#FEE2E2] hover:text-[#B91C1C] dark:text-[#94A3B8] dark:hover:bg-[#450A0A]/60 dark:hover:text-[#F87171]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
 
@@ -748,6 +887,159 @@ export function SubtitleStyleStudioView({
                   ))}
                 </div>
               </div>
+            </div>
+          </section>
+
+          {/* 6. Karaoke Word Highlight & Burn-In Watermark */}
+          <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 sm:p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
+              Creator Karaoke &amp; Watermark
+            </h3>
+
+            {/* Karaoke Highlight */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    Karaoke Word-by-Word Highlight
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    Emits timed ASS <span className="font-mono">\kf</span> sweep tags across every cue
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.highlightMode === 'karaoke'}
+                  onClick={() =>
+                    patchDraft({
+                      highlightMode: draft.highlightMode === 'karaoke' ? 'none' : 'karaoke',
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                    draft.highlightMode === 'karaoke'
+                      ? 'border-[#2563EB] bg-[#2563EB]'
+                      : 'border-[#CBD5E1] bg-[#E2E8F0] dark:border-[#334155] dark:bg-[#334155]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      draft.highlightMode === 'karaoke' ? 'translate-x-5.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {draft.highlightMode === 'karaoke' && (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-xs">
+                    <label
+                      htmlFor="style-highlight-color"
+                      className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                    >
+                      Active Word Highlight Color
+                    </label>
+                    <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
+                      {draft.highlightColor ?? '#FDE047'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id="style-highlight-color"
+                      type="color"
+                      value={draft.highlightColor ?? '#FDE047'}
+                      onChange={(e) => patchDraft({ highlightColor: e.target.value.toUpperCase() })}
+                      className="h-9 w-11 cursor-pointer rounded border border-[#CBD5E1] bg-[#FFFFFF] p-0.5 sm:h-8 sm:w-10 dark:border-[#334155] dark:bg-[#1E293B]"
+                    />
+                    {HIGHLIGHT_SWATCHES.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => patchDraft({ highlightColor: hex })}
+                        aria-label={`Set highlight color ${hex}`}
+                        className={`h-9 w-9 rounded border transition-transform sm:h-7 sm:w-7 ${
+                          (draft.highlightColor ?? '#FDE047') === hex
+                            ? 'scale-105 border-[#2563EB] ring-2 ring-[#2563EB]/30 dark:border-[#60A5FA]'
+                            : 'border-[#CBD5E1] dark:border-[#475569]'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Burn-in Watermark */}
+            <div className="space-y-3 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+              <div>
+                <label
+                  htmlFor="style-watermark-text"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
+                  Burn-In Watermark / Channel Handle
+                </label>
+                <input
+                  id="style-watermark-text"
+                  type="text"
+                  value={draft.watermarkText ?? ''}
+                  onChange={(e) => patchDraft({ watermarkText: e.target.value })}
+                  maxLength={60}
+                  placeholder="@yourchannel (leave empty to hide)"
+                  className="min-h-[38px] w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+                />
+              </div>
+
+              {(draft.watermarkText ?? '').trim().length > 0 && (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <span className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+                      Corner Position
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {WATERMARK_POSITIONS.map((pos) => {
+                        const active = (draft.watermarkPosition ?? 'tr') === pos.id;
+                        return (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            onClick={() => patchDraft({ watermarkPosition: pos.id })}
+                            className={`rounded border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                              active
+                                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A5F]/60 dark:text-[#93C5FD]'
+                                : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1]'
+                            }`}
+                          >
+                            {pos.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-xs">
+                      <label
+                        htmlFor="style-watermark-opacity"
+                        className="font-medium text-[#334155] dark:text-[#CBD5E1]"
+                      >
+                        Watermark Opacity
+                      </label>
+                      <span className="font-mono text-[#0F172A] tabular-nums dark:text-[#F8FAFC]">
+                        {draft.watermarkOpacity ?? 65}%
+                      </span>
+                    </div>
+                    <input
+                      id="style-watermark-opacity"
+                      type="range"
+                      min={10}
+                      max={100}
+                      value={draft.watermarkOpacity ?? 65}
+                      onChange={(e) => patchDraft({ watermarkOpacity: Number(e.target.value) })}
+                      className="mt-2 w-full accent-[#2563EB] dark:accent-[#3B82F6]"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         </div>

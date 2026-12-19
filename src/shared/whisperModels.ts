@@ -92,7 +92,7 @@ export const RECOMMENDED_CUSTOM_MODEL_TEMPLATES: ReadonlyArray<
   {
     suggestedId: 'distil-large-v3',
     label: 'Distil-Whisper Large v3 (English Fast)',
-    repoId: 'Xenova/distil-whisper-large-v3',
+    repoId: 'distil-whisper/distil-large-v3',
     approxSizeMb: 760,
     minRamGb: 3.5,
     dtype: 'q8',

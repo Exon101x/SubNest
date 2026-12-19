@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  ChevronDown,
+  ChevronUp,
+  Flag,
   Pause,
   Play,
   Square,
@@ -30,6 +33,8 @@ import {
   isActiveJobStatus,
   statusLabel,
 } from '../lib/formatters.ts';
+import { PipMascot } from './PipMascot.tsx';
+import { AudioEqualizer } from './AudioEqualizer.tsx';
 import { EngineLoadBar } from './EngineLoadBar.tsx';
 import { JobStatusDonut } from './JobStatusDonut.tsx';
 
@@ -138,6 +143,32 @@ export function QueueMonitorView({
       onToast('success', `Moved ${job.fileName} to top of queue.`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Prioritize failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReorder = async (
+    job: JobRecord,
+    action: 'up' | 'down' | 'top' | 'bottom' | 'toggle_priority',
+  ) => {
+    setBusyId(job.id);
+    try {
+      await api.reorderJob(authToken, job.id, action);
+      if (action === 'toggle_priority') {
+        onToast(
+          'success',
+          job.priority > 0
+            ? `Cleared high priority for ${job.fileName}.`
+            : `Marked ${job.fileName} as high priority.`,
+        );
+      } else if (action === 'up') {
+        onToast('info', `Moved ${job.fileName} up.`);
+      } else if (action === 'down') {
+        onToast('info', `Moved ${job.fileName} down.`);
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Reorder failed');
     } finally {
       setBusyId(null);
     }
@@ -370,7 +401,10 @@ export function QueueMonitorView({
               });
 
               return (
-                <div key={slot.slotIndex} className="px-4 py-3.5 sm:px-5 sm:py-4">
+                <div
+                  key={slot.slotIndex}
+                  className={`sn-stagger-${Math.min(slot.slotIndex, 7)} px-4 py-3.5 sm:px-5 sm:py-4`}
+                >
                   <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -386,7 +420,8 @@ export function QueueMonitorView({
                       </div>
 
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                        <span className="font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                          <AudioEqualizer bars={3} size="xs" tone="accent" />
                           {statusLabel(slot.status === 'idle' ? 'queued' : slot.status)}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -446,7 +481,7 @@ export function QueueMonitorView({
 
                   <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
                     <div
-                      className="h-full bg-[#2563EB] transition-[width] duration-200 ease-out dark:bg-[#3B82F6]"
+                      className="sn-progress-bar h-full rounded-full bg-[#2563EB] transition-[width] duration-300 ease-out dark:bg-[#3B82F6]"
                       style={{ width: `${slot.progress}%` }}
                     />
                   </div>
@@ -500,6 +535,11 @@ export function QueueMonitorView({
 
         {queuedJobs.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-4 py-9 text-center sm:px-6">
+            <PipMascot
+              mood={activeJobs.length > 0 ? 'working' : 'sleepy'}
+              size="md"
+              className="mb-2"
+            />
             <p className="text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
               Pending queue is empty
             </p>
@@ -516,7 +556,10 @@ export function QueueMonitorView({
                   ? Math.max(0, Math.ceil((Date.parse(job.nextRetryAt) - nowTick) / 1000))
                   : 0;
                 return (
-                  <div key={job.id} className="space-y-2.5 px-4 py-3.5 text-xs">
+                  <div
+                    key={job.id}
+                    className={`${idx < 8 ? `sn-stagger-${idx} ` : ''}space-y-2.5 px-4 py-3.5 text-xs`}
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-medium text-[#0F172A] dark:text-[#F8FAFC]">
@@ -558,23 +601,63 @@ export function QueueMonitorView({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 pt-0.5">
-                      {(idx > 0 || retryWaitSec > 0) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleReorder(job, 'up')}
+                          disabled={idx === 0 || busyId === job.id}
+                          aria-label={`Move ${job.fileName} up`}
+                          title="Move up"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                        >
+                          <ChevronUp className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReorder(job, 'down')}
+                          disabled={idx === queuedJobs.length - 1 || busyId === job.id}
+                          aria-label={`Move ${job.fileName} down`}
+                          title="Move down"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                        >
+                          <ChevronDown className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReorder(job, 'toggle_priority')}
+                          disabled={busyId === job.id}
+                          aria-label={
+                            job.priority > 0
+                              ? `Remove high priority from ${job.fileName}`
+                              : `Mark ${job.fileName} high priority`
+                          }
+                          title={job.priority > 0 ? 'Remove high priority' : 'Mark high priority'}
+                          className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors disabled:opacity-40 ${
+                            job.priority > 0
+                              ? 'border-[#F59E0B] bg-[#FEF3C7] text-[#B45309] hover:bg-[#FDE68A] dark:border-[#D97706] dark:bg-[#451A03]/70 dark:text-[#FBBF24] dark:hover:bg-[#78350F]/60'
+                              : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#334155] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8] dark:hover:bg-[#334155]'
+                          }`}
+                        >
+                          <Flag className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      {(idx > 1 || retryWaitSec > 0) && (
                         <button
                           type="button"
                           onClick={() => handlePrioritize(job)}
                           disabled={busyId === job.id}
-                          className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                          className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
-                          {retryWaitSec > 0 ? 'Run Now' : 'Prioritize'}
+                          {retryWaitSec > 0 ? 'Run Now' : 'Top'}
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => handleCancelById(job.id, job.fileName)}
                         disabled={busyId === job.id}
-                        className="inline-flex min-h-[38px] flex-1 items-center justify-center rounded-md border border-[#FECACA] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
+                        className="inline-flex min-h-[36px] flex-1 items-center justify-center rounded-md border border-[#FECACA] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                       >
                         Cancel
                       </button>
@@ -606,7 +689,7 @@ export function QueueMonitorView({
                     return (
                       <tr
                         key={job.id}
-                        className="transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40"
+                        className={`${idx < 8 ? `sn-stagger-${idx} ` : ''}transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/40`}
                       >
                         <td className="px-5 py-2.5 font-mono text-[#64748B] tabular-nums dark:text-[#94A3B8]">
                           {idx + 1}
@@ -649,23 +732,61 @@ export function QueueMonitorView({
                           {formatBytes(job.fileSizeBytes)}
                         </td>
                         <td className="whitespace-nowrap px-5 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {(idx > 0 || retryWaitSec > 0) && (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleReorder(job, 'up')}
+                              disabled={idx === 0 || busyId === job.id}
+                              aria-label={`Move ${job.fileName} up`}
+                              title="Move up"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                            >
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReorder(job, 'down')}
+                              disabled={idx === queuedJobs.length - 1 || busyId === job.id}
+                              aria-label={`Move ${job.fileName} down`}
+                              title="Move down"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#CBD5E1] bg-[#FFFFFF] text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                            >
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReorder(job, 'toggle_priority')}
+                              disabled={busyId === job.id}
+                              aria-label={
+                                job.priority > 0
+                                  ? `Remove high priority from ${job.fileName}`
+                                  : `Mark ${job.fileName} high priority`
+                              }
+                              title={job.priority > 0 ? 'Remove high priority' : 'Mark high priority'}
+                              className={`inline-flex h-7 w-7 items-center justify-center rounded border transition-colors disabled:opacity-40 ${
+                                job.priority > 0
+                                  ? 'border-[#F59E0B] bg-[#FEF3C7] text-[#B45309] hover:bg-[#FDE68A] dark:border-[#D97706] dark:bg-[#451A03]/70 dark:text-[#FBBF24] dark:hover:bg-[#78350F]/60'
+                                  : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#334155] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8] dark:hover:bg-[#334155]'
+                              }`}
+                            >
+                              <Flag className="h-3 w-3" />
+                            </button>
+                            {(idx > 1 || retryWaitSec > 0) && (
                               <button
                                 type="button"
                                 onClick={() => handlePrioritize(job)}
                                 disabled={busyId === job.id}
-                                className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                                className="inline-flex h-7 items-center gap-1 rounded border border-[#CBD5E1] bg-[#FFFFFF] px-2 text-[11px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
                               >
                                 <ArrowUp className="h-3 w-3" />
-                                {retryWaitSec > 0 ? 'Run Now' : 'Prioritize'}
+                                {retryWaitSec > 0 ? 'Run Now' : 'Top'}
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => handleCancelById(job.id, job.fileName)}
                               disabled={busyId === job.id}
-                              className="rounded border border-[#FECACA] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
+                              className="h-7 rounded border border-[#FECACA] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-40 dark:border-[#7F1D1D] dark:bg-[#0F172A] dark:text-[#F87171] dark:hover:bg-[#450A0A]"
                             >
                               Cancel
                             </button>

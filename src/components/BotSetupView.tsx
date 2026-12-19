@@ -7,6 +7,7 @@ import {
   Power,
   RotateCcw,
   Save,
+  Send,
   ShieldCheck,
   Trash2,
   X,
@@ -19,7 +20,9 @@ import {
   type SubtitleFormat,
   type SubtitleStyle,
   type SystemDiagnostics,
+  type WebhookEventType,
   type WhisperModelId,
+  type WhisperTask,
 } from '../shared/types.ts';
 import { DEFAULT_SUBTITLE_STYLE } from '../shared/subtitleStyles.ts';
 import {
@@ -28,7 +31,7 @@ import {
   type WhisperQuantization,
 } from '../shared/whisperModels.ts';
 import { api } from '../lib/api.ts';
-import { formatClockTime } from '../lib/formatters.ts';
+import { formatBytes, formatClockTime } from '../lib/formatters.ts';
 import { TelegramBotPreview } from './TelegramBotPreview.tsx';
 
 interface BotSetupViewProps {
@@ -46,10 +49,10 @@ const BOT_COMMANDS = [
   { cmd: '/start', desc: 'Home card with 4 one-tap presets (incl. High-Scale ★) & live config' },
   { cmd: '/format', desc: 'Toggle SRT, VTT, ASS, TXT, JSON, Burned MP4 & quick format bundles' },
   { cmd: '/style', desc: '4-tab style studio: presets, typography, 9-point placement & colors' },
-  { cmd: '/model', desc: 'Tabbed picker for Standard, High-Scale, custom models & all 15 languages' },
+  { cmd: '/model', desc: 'Pick Whisper models, all 15 languages, or toggle Translate → EN' },
   { cmd: '/status', desc: 'Live jobs, queue depth, one-tap cancel, and one-tap failed job retry' },
   { cmd: '/cancel', desc: 'Stop your latest active or queued transcription job' },
-  { cmd: '/help', desc: 'Supported media formats, 20 MB Bot API limit & quick navigation' },
+  { cmd: '/help', desc: 'Supported media formats, file limits, daily quota & navigation' },
 ];
 
 function parseChatIds(text: string): string[] {
@@ -69,6 +72,7 @@ export function BotSetupView({
 }: BotSetupViewProps) {
   const [defaultModel, setDefaultModel] = useState<WhisperModelId>('whisper-tiny');
   const [defaultLanguage, setDefaultLanguage] = useState<string>('auto');
+  const [defaultTask, setDefaultTask] = useState<WhisperTask>('transcribe');
   const [defaultFormats, setDefaultFormats] = useState<SubtitleFormat[]>(['srt', 'vtt', 'txt']);
   const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyle>({
     ...DEFAULT_SUBTITLE_STYLE,
@@ -76,13 +80,23 @@ export function BotSetupView({
   const [allowedChatsText, setAllowedChatsText] = useState('');
   const [maxDurationMinutes, setMaxDurationMinutes] = useState(30);
   const [autoDeleteSourceMedia, setAutoDeleteSourceMedia] = useState(true);
+  const [defaultEnhanceSpeech, setDefaultEnhanceSpeech] = useState(true);
+  const [telegramApiBaseUrl, setTelegramApiBaseUrl] = useState('');
+  const [retentionDays, setRetentionDays] = useState(0);
+  const [telegramDailyLimitPerChat, setTelegramDailyLimitPerChat] = useState(0);
   const [maxConcurrentJobs, setMaxConcurrentJobs] = useState(2);
   const [maxRetries, setMaxRetries] = useState(2);
   const [maxQueueDepth, setMaxQueueDepth] = useState(50);
   const [maxQueuedPerChat, setMaxQueuedPerChat] = useState(5);
   const [memoryGuardThresholdPct, setMemoryGuardThresholdPct] = useState(85);
+  const [initialPrompt, setInitialPrompt] = useState('');
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookEvents, setWebhookEvents] = useState<WebhookEventType[]>(['completed', 'failed']);
+  const [watchFolderEnabled, setWatchFolderEnabled] = useState(false);
 
   const [saving, setSaving] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [cleaningUp, setCleaningUp] = useState(false);
   const [togglingBot, setTogglingBot] = useState(false);
   const [preloadingModel, setPreloadingModel] = useState<WhisperModelId | null>(null);
   const [removingModelId, setRemovingModelId] = useState<string | null>(null);
@@ -114,16 +128,25 @@ export function BotSetupView({
   const syncFromSettings = (s: BotSettings) => {
     setDefaultModel(s.defaultModel);
     setDefaultLanguage(s.defaultLanguage);
+    setDefaultTask(s.defaultTask ?? 'transcribe');
     setDefaultFormats(s.defaultFormats);
     setDefaultSubtitleStyle(s.defaultSubtitleStyle ?? { ...DEFAULT_SUBTITLE_STYLE });
     setAllowedChatsText(s.allowedChatIds.join(', '));
     setMaxDurationMinutes(s.maxDurationMinutes);
     setAutoDeleteSourceMedia(s.autoDeleteSourceMedia);
+    setDefaultEnhanceSpeech(s.defaultEnhanceSpeech ?? true);
+    setTelegramApiBaseUrl(s.telegramApiBaseUrl ?? '');
+    setRetentionDays(s.retentionDays ?? 0);
+    setTelegramDailyLimitPerChat(s.telegramDailyLimitPerChat ?? 0);
     setMaxConcurrentJobs(s.maxConcurrentJobs);
     setMaxRetries(s.maxRetries);
     setMaxQueueDepth(s.maxQueueDepth);
     setMaxQueuedPerChat(s.maxQueuedPerChat);
     setMemoryGuardThresholdPct(s.memoryGuardThresholdPct);
+    setInitialPrompt(s.initialPrompt ?? '');
+    setWebhookUrl(s.webhookUrl ?? '');
+    setWebhookEvents(s.webhookEvents ?? ['completed', 'failed']);
+    setWatchFolderEnabled(Boolean(s.watchFolderEnabled));
   };
 
   useEffect(() => {
@@ -143,31 +166,49 @@ export function BotSetupView({
     return (
       defaultModel !== settings.defaultModel ||
       defaultLanguage !== settings.defaultLanguage ||
+      defaultTask !== (settings.defaultTask ?? 'transcribe') ||
       draftFormats !== savedFormats ||
       draftStyleJson !== savedStyleJson ||
       draftChats !== savedChats ||
       maxDurationMinutes !== settings.maxDurationMinutes ||
       autoDeleteSourceMedia !== settings.autoDeleteSourceMedia ||
+      defaultEnhanceSpeech !== (settings.defaultEnhanceSpeech ?? true) ||
+      telegramApiBaseUrl.trim() !== (settings.telegramApiBaseUrl ?? '') ||
+      retentionDays !== (settings.retentionDays ?? 0) ||
+      telegramDailyLimitPerChat !== (settings.telegramDailyLimitPerChat ?? 0) ||
       maxConcurrentJobs !== settings.maxConcurrentJobs ||
       maxRetries !== settings.maxRetries ||
       maxQueueDepth !== settings.maxQueueDepth ||
       maxQueuedPerChat !== settings.maxQueuedPerChat ||
-      memoryGuardThresholdPct !== settings.memoryGuardThresholdPct
+      memoryGuardThresholdPct !== settings.memoryGuardThresholdPct ||
+      initialPrompt.trim() !== (settings.initialPrompt ?? '').trim() ||
+      webhookUrl.trim() !== (settings.webhookUrl ?? '').trim() ||
+      [...webhookEvents].sort().join(',') !== [...(settings.webhookEvents ?? ['completed', 'failed'])].sort().join(',') ||
+      watchFolderEnabled !== Boolean(settings.watchFolderEnabled)
     );
   }, [
     settings,
     defaultModel,
     defaultLanguage,
+    defaultTask,
     defaultFormats,
     defaultSubtitleStyle,
     allowedChatsText,
     maxDurationMinutes,
     autoDeleteSourceMedia,
+    defaultEnhanceSpeech,
+    telegramApiBaseUrl,
+    retentionDays,
+    telegramDailyLimitPerChat,
     maxConcurrentJobs,
     maxRetries,
     maxQueueDepth,
     maxQueuedPerChat,
     memoryGuardThresholdPct,
+    initialPrompt,
+    webhookUrl,
+    webhookEvents,
+    watchFolderEnabled,
   ]);
 
   const toggleFormat = (fmt: SubtitleFormat) => {
@@ -237,22 +278,79 @@ export function BotSetupView({
       await api.updateSettings(authToken, {
         defaultModel,
         defaultLanguage,
+        defaultTask,
         defaultFormats,
         defaultSubtitleStyle,
         allowedChatIds,
         maxDurationMinutes,
         autoDeleteSourceMedia,
+        defaultEnhanceSpeech,
+        telegramApiBaseUrl: telegramApiBaseUrl.trim(),
+        retentionDays,
+        telegramDailyLimitPerChat,
         maxConcurrentJobs,
         maxRetries,
         maxQueueDepth,
         maxQueuedPerChat,
         memoryGuardThresholdPct,
+        initialPrompt: initialPrompt.trim(),
+        webhookUrl: webhookUrl.trim(),
+        webhookEvents,
+        watchFolderEnabled,
       });
       onToast('success', 'Saved bot, concurrency, and local Whisper settings.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const toggleWebhookEvent = (evt: WebhookEventType) => {
+    setWebhookEvents((prev) =>
+      prev.includes(evt) ? prev.filter((e) => e !== evt) : [...prev, evt],
+    );
+  };
+
+  const handleTestWebhook = async () => {
+    const trimmed = webhookUrl.trim();
+    if (!trimmed || testingWebhook) return;
+    setTestingWebhook(true);
+    try {
+      const res = await api.testWebhook(authToken, trimmed);
+      if (res.ok) {
+        onToast('success', `Test webhook delivered (HTTP ${res.status ?? 200}).`);
+      } else {
+        onToast('error', res.error || 'Webhook test failed.');
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Webhook test failed.');
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
+  const handleRunCleanup = async () => {
+    if (cleaningUp) return;
+    if (retentionDays <= 0) {
+      onToast('info', 'Set Job Retention to at least 1 day before running cleanup.');
+      return;
+    }
+    setCleaningUp(true);
+    try {
+      const res = await api.cleanupExpiredJobs(authToken, retentionDays);
+      if (res.removed === 0) {
+        onToast('info', `No completed jobs older than ${retentionDays} day(s) found.`);
+      } else {
+        onToast(
+          'success',
+          `Cleaned up ${res.removed} expired job(s) and freed ${formatBytes(res.freedBytes)}.`,
+        );
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to clean up expired jobs');
+    } finally {
+      setCleaningUp(false);
     }
   };
 
@@ -399,6 +497,17 @@ export function BotSetupView({
               <p className="mt-1 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                 {botStatus?.running ? 'Active' : 'Stopped'}
               </p>
+              <p
+                className={`mt-0.5 text-[10px] font-medium ${
+                  botStatus?.botApiMode === 'local'
+                    ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'text-[#64748B] dark:text-[#94A3B8]'
+                }`}
+              >
+                {botStatus?.botApiMode === 'local'
+                  ? `Local API · ${botStatus.botMaxFileMb ?? 2000} MB max`
+                  : `Official API · ${botStatus?.botMaxFileMb ?? 20} MB max`}
+              </p>
             </div>
             <div className="border-r border-[#E2E8F0] px-4 py-3.5 sm:px-5 dark:border-[#1E293B]">
               <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
@@ -542,7 +651,7 @@ export function BotSetupView({
         </div>
 
         <div className="space-y-5 px-5 py-5">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
             <div>
               <label
                 htmlFor="cfg-model"
@@ -591,6 +700,24 @@ export function BotSetupView({
                     {lang.label}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="cfg-task"
+                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+              >
+                Default Whisper Task
+              </label>
+              <select
+                id="cfg-task"
+                value={defaultTask}
+                onChange={(e) => setDefaultTask(e.target.value as WhisperTask)}
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+              >
+                <option value="transcribe">Transcribe (Original Language)</option>
+                <option value="translate">Translate to English</option>
               </select>
             </div>
 
@@ -654,6 +781,28 @@ export function BotSetupView({
               placeholder="Leave empty to allow all chats, or enter comma-separated IDs (e.g. 123456789, -100987654)"
               className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
             />
+          </div>
+
+          <div>
+            <label
+              htmlFor="cfg-bot-api-url"
+              className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+            >
+              Custom Local Bot API URL (Optional — up to 2 GB files)
+            </label>
+            <input
+              id="cfg-bot-api-url"
+              type="url"
+              value={telegramApiBaseUrl}
+              onChange={(e) => setTelegramApiBaseUrl(e.target.value)}
+              placeholder="http://127.0.0.1:8081"
+              className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+            />
+            <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+              Leave empty to use the official Telegram Bot API (20 MB limit). Point to a self-hosted{' '}
+              <span className="font-mono text-[#334155] dark:text-[#CBD5E1]">telegram-bot-api</span>{' '}
+              server to stream uploads and downloads up to 2 GB.
+            </p>
           </div>
 
           {/* Multi-Task Engine Concurrency, Retries & Backpressure */}
@@ -764,32 +913,223 @@ export function BotSetupView({
                 />
               </div>
             </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 border-t border-[#E2E8F0] pt-4 sm:grid-cols-2 dark:border-[#1E293B]">
+              <div>
+                <label
+                  htmlFor="cfg-retention"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
+                  Job Retention (Days · 0 = keep forever)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="cfg-retention"
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={retentionDays}
+                    onChange={(e) =>
+                      setRetentionDays(Math.min(365, Math.max(0, Number(e.target.value) || 0)))
+                    }
+                    className="w-28 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleRunCleanup}
+                    disabled={cleaningUp || retentionDays <= 0}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {cleaningUp ? 'Cleaning...' : 'Run Cleanup Now'}
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  Automatically removes completed, failed, and cancelled jobs older than this each hour.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-daily-quota"
+                  className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
+                  Telegram Daily Quota / Chat (0 = unlimited)
+                </label>
+                <input
+                  id="cfg-daily-quota"
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={telegramDailyLimitPerChat}
+                  onChange={(e) =>
+                    setTelegramDailyLimitPerChat(
+                      Math.min(500, Math.max(0, Number(e.target.value) || 0)),
+                    )
+                  }
+                  className="w-32 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+                />
+                <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  Maximum Telegram jobs each chat can enqueue per UTC day.
+                </p>
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center justify-between gap-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
-            <div>
-              <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                Auto-delete raw source media after processing
-              </p>
-              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Immediately purges uploaded/downloaded audio and video files once subtitles are rendered. Disable only if you want to re-run jobs with different models.
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoDeleteSourceMedia}
-              onClick={() => setAutoDeleteSourceMedia((v) => !v)}
-              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-                autoDeleteSourceMedia ? 'bg-[#2563EB]' : 'bg-[#CBD5E1] dark:bg-[#334155]'
-              }`}
-            >
-              <span
-                className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
-                  autoDeleteSourceMedia ? 'translate-x-5.5' : 'translate-x-0.5'
+          <div className="space-y-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                  Default speech audio conditioning
+                </p>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Runs FFmpeg highpass, lowpass, and loudness normalization before Whisper to improve noisy speech accuracy. Can be overridden per local upload.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={defaultEnhanceSpeech}
+                aria-label="Toggle default speech audio conditioning"
+                onClick={() => setDefaultEnhanceSpeech((v) => !v)}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                  defaultEnhanceSpeech ? 'bg-[#2563EB]' : 'bg-[#CBD5E1] dark:bg-[#334155]'
                 }`}
+              >
+                <span
+                  className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                    defaultEnhanceSpeech ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+              <div>
+                <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                  Auto-delete raw source media after processing
+                </p>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Immediately purges uploaded/downloaded audio and video files once subtitles are rendered. Disable only if you want to re-run jobs with different models.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoDeleteSourceMedia}
+                aria-label="Toggle auto-delete raw source media"
+                onClick={() => setAutoDeleteSourceMedia((v) => !v)}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                  autoDeleteSourceMedia ? 'bg-[#2563EB]' : 'bg-[#CBD5E1] dark:bg-[#334155]'
+                }`}
+              >
+                <span
+                  className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                    autoDeleteSourceMedia ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="cfg-initial-prompt"
+                  className="text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+                >
+                  Default Whisper Vocabulary Prompt (Optional)
+                </label>
+                <span className="font-mono text-[10px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                  {initialPrompt.length}/400
+                </span>
+              </div>
+              <textarea
+                id="cfg-initial-prompt"
+                rows={2}
+                maxLength={400}
+                value={initialPrompt}
+                onChange={(e) => setInitialPrompt(e.target.value)}
+                placeholder="Proper nouns, acronyms, or domain terms applied to new Whisper jobs unless overridden"
+                className="w-full resize-none rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
               />
-            </button>
+            </div>
+
+            <div className="space-y-3 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+              <div>
+                <h3 className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                  Webhook Alerts
+                </h3>
+                <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  Sends a JSON POST to an external public HTTPS/HTTP endpoint when jobs finish (private/localhost addresses are blocked).
+                </p>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="cfg-webhook-url"
+                  type="url"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder="https://hooks.example.com/subnest"
+                  className="min-h-[38px] flex-1 rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#60A5FA]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleTestWebhook()}
+                  disabled={testingWebhook || !webhookUrl.trim()}
+                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:hover:bg-[#334155]"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {testingWebhook ? 'Sending...' : 'Send Test'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-[#334155] dark:text-[#CBD5E1]">
+                <label className="inline-flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={webhookEvents.includes('completed')}
+                    onChange={() => toggleWebhookEvent('completed')}
+                    className="h-4 w-4 rounded border-[#CBD5E1] accent-[#2563EB]"
+                  />
+                  Notify on completed
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={webhookEvents.includes('failed')}
+                    onChange={() => toggleWebhookEvent('failed')}
+                    className="h-4 w-4 rounded border-[#CBD5E1] accent-[#2563EB]"
+                  />
+                  Notify on failed
+                </label>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+              <div>
+                <p className="text-sm font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                  Local watch folder auto-ingest
+                </p>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Scans <span className="font-mono text-[#334155] dark:text-[#CBD5E1]">.sublocal-data/watch</span> every 15 seconds and queues new audio or video files automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={watchFolderEnabled}
+                aria-label="Toggle local watch folder auto-ingest"
+                onClick={() => setWatchFolderEnabled((v) => !v)}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                  watchFolderEnabled ? 'bg-[#2563EB]' : 'bg-[#CBD5E1] dark:bg-[#334155]'
+                }`}
+              >
+                <span
+                  className={`block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                    watchFolderEnabled ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         </div>
       </form>

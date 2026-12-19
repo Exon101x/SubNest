@@ -142,6 +142,9 @@ export function useConsoleStore() {
                 return [event.payload, ...prev].slice(0, 150);
               });
               break;
+            case 'logs:cleared':
+              setLogs([]);
+              break;
           }
         } catch {
           // Ignore malformed frame
