@@ -5,6 +5,9 @@ export const LOAD_WARNING_THRESHOLD_PCT = 85;
 // Conservative local CPU throughput baselines (bytes/sec) used during early progress
 // before enough live progress samples accumulate or when no completed history exists.
 const DEFAULT_MODEL_BASELINE_BPS: Record<string, number> = {
+  'tinyasr-auto': 1800 * 1024, // ~1.76 MB/s
+  'tinyasr-en-ru-uk': 2200 * 1024, // ~2.15 MB/s
+  'tinyasr-es-it-pt': 2200 * 1024, // ~2.15 MB/s
   'whisper-tiny': 460 * 1024, // ~0.45 MB/s
   'whisper-base': 256 * 1024, // ~0.25 MB/s
   'whisper-small': 140 * 1024, // ~0.14 MB/s

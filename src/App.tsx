@@ -696,6 +696,7 @@ export default function App() {
         authToken={store.authToken}
         customModels={store.settings?.customModels}
         defaultModel={store.settings?.defaultModel}
+        defaultVideoQuality={store.settings?.defaultVideoQuality}
         models={store.diagnostics?.models}
         onActionSuccess={(msg) => store.pushToast('success', msg)}
         onActionError={(msg) => store.pushToast('error', msg)}

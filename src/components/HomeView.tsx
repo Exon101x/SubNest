@@ -22,6 +22,7 @@ import {
   statusLabel,
   statusTextColor,
 } from '../lib/formatters.ts';
+import { isTinyAsrModelId } from '../shared/whisperModels.ts';
 import { AudioEqualizer } from './AudioEqualizer.tsx';
 import { PipMascot } from './PipMascot.tsx';
 
@@ -56,6 +57,8 @@ export function HomeView({
   const defaultModelId = settings?.defaultModel ?? 'small';
   const modelStatus = diagnostics?.models?.find((m) => m.id === defaultModelId);
   const modelLabel = modelStatus?.shortLabel ?? defaultModelId;
+  const enginePrefix =
+    modelStatus?.engine === 'tinyasr' || isTinyAsrModelId(defaultModelId) ? 'tinyasr' : 'whisper';
   const modelLoaded = Boolean(modelStatus?.loaded || modelStatus?.inUse);
 
   const botRunning = Boolean(botStatus?.running);
@@ -122,7 +125,7 @@ export function HomeView({
           <div className="flex flex-col justify-between border-t border-[#E2E8F0] bg-[#F8FAFC] p-6 sm:p-8 lg:col-span-5 lg:border-l lg:border-t-0 dark:border-[#1E293B] dark:bg-[#0B1120]">
             <div className="flex items-center justify-between text-xs text-[#64748B] dark:text-[#94A3B8]">
               <span className="font-mono font-medium text-[#334155] dark:text-[#CBD5E1]">
-                whisper/{modelLabel}
+                {enginePrefix}/{modelLabel}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span

@@ -4,6 +4,7 @@ import {
   hexToAssColor,
   hexToRgba,
   sanitizeSubtitleStyle,
+  visualCharLength,
   wrapSubtitleLines,
 } from '../src/shared/subtitleStyles.ts';
 
@@ -50,7 +51,7 @@ const KNOWN_HALLUCINATION_PATTERNS: ReadonlyArray<RegExp> = [
 function normalizeForComparison(text: string): string {
   return text
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -122,9 +123,9 @@ function collapseDegenerateRepetitions(text: string): string {
   let out = bounded
     // Collapse extreme character elongation (e.g. "Mmmmmmmm" -> "M")
     .replace(/([\p{L}\p{N}])\1{5,}/gu, '$1')
-    // Collapse 3+ consecutive repeats of the same 1-5 word phrase, with optional trailing punctuation
+    // Collapse 3+ consecutive repeats of the same 1-5 word phrase, preserving Unicode combining marks
     .replace(
-      /([\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){0,4}[.,!?;:]*)(?:\s+\1){2,}/giu,
+      /([\p{L}\p{M}\p{N}']+(?:\s+[\p{L}\p{M}\p{N}']+){0,4}[.,!?;:।॥؟]*)(?:\s+\1){2,}/giu,
       '$1',
     )
     .replace(/\s+/g, ' ')
@@ -132,7 +133,7 @@ function collapseDegenerateRepetitions(text: string): string {
 
   // Secondary check: if a short sentence repeats back-to-back 3+ times across the cue, keep it once
   const sentences = out
-    .split(/(?<=[.!?।。！？])\s+/)
+    .split(/(?<=[.!?।॥。！？؟])\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
   if (sentences.length >= 3) {
@@ -150,7 +151,7 @@ function collapseDegenerateRepetitions(text: string): string {
 }
 
 function splitLongCueText(text: string, maxCueChars: number): string[] {
-  if (text.length <= maxCueChars) return [text];
+  if (visualCharLength(text) <= maxCueChars) return [text];
 
   const words = text.split(' ');
   if (words.length <= 2) return [text];
@@ -161,22 +162,23 @@ function splitLongCueText(text: string, maxCueChars: number): string[] {
 
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
-    const nextLen = currentLen === 0 ? word.length : currentLen + 1 + word.length;
+    const wordLen = visualCharLength(word);
+    const nextLen = currentLen === 0 ? wordLen : currentLen + 1 + wordLen;
 
     const strongBreak =
       current.length >= 3 &&
       currentLen >= Math.round(maxCueChars * 0.55) &&
-      /[.!?]$/.test(current[current.length - 1]);
+      /[.!?।॥。！？؟]$/.test(current[current.length - 1]);
 
     const clauseBreak =
       current.length >= 4 &&
       currentLen >= Math.round(maxCueChars * 0.68) &&
-      /[,;:]$/.test(current[current.length - 1]);
+      /[,;:،؛、]$/.test(current[current.length - 1]);
 
     if (current.length > 0 && (nextLen > maxCueChars || strongBreak || clauseBreak)) {
       parts.push(current.join(' '));
       current = [word];
-      currentLen = word.length;
+      currentLen = wordLen;
     } else {
       current.push(word);
       currentLen = nextLen;
@@ -186,7 +188,11 @@ function splitLongCueText(text: string, maxCueChars: number): string[] {
   if (current.length > 0) {
     // Avoid tiny 1-2 word trailing cue fragments by merging if short
     const lastText = current.join(' ');
-    if (parts.length > 0 && current.length <= 2 && parts[parts.length - 1].length + 1 + lastText.length <= maxCueChars + 10) {
+    if (
+      parts.length > 0 &&
+      current.length <= 2 &&
+      visualCharLength(parts[parts.length - 1]) + 1 + visualCharLength(lastText) <= maxCueChars + 10
+    ) {
       parts[parts.length - 1] = `${parts[parts.length - 1]} ${lastText}`;
     } else {
       parts.push(lastText);
@@ -244,23 +250,27 @@ export function normalizeSegments(
     if (typeof rawEnd === 'number' && Number.isFinite(rawEnd) && rawEnd > start) {
       end = rawEnd;
     } else if (fallbackDurationSec && fallbackDurationSec > start) {
-      end = Math.min(fallbackDurationSec, start + Math.max(1.6, collapsed.length / 15));
+      end = Math.min(fallbackDurationSec, start + Math.max(1.6, visualCharLength(collapsed) / 15));
     } else {
       end = start + Math.max(1.5, Math.min(maxCueDuration, collapsed.split(' ').length * 0.42));
     }
 
-    // Suppress exact or overlapping boundary duplicate cues (e.g. from 0.45s continuity overlap)
+    // Suppress exact or overlapping boundary duplicate cues on word boundaries (avoid substring bugs like "know".endsWith("no"))
     const prev = cleanedRaw[cleanedRaw.length - 1];
     if (prev && start - prev.end < 1.5) {
       const prevNorm = normalizeForComparison(prev.text);
       const curNorm = normalizeForComparison(collapsed);
       if (prevNorm && curNorm) {
-        if (prevNorm === curNorm || (start < prev.end + 0.5 && prevNorm.endsWith(curNorm))) {
+        if (prevNorm === curNorm || (start < prev.end + 0.5 && prevNorm.endsWith(` ${curNorm}`))) {
           prev.end = Math.max(prev.end, end);
           cursor = prev.end;
           continue;
         }
-        if (start < prev.end + 0.5 && curNorm.startsWith(prevNorm) && curNorm.length > prevNorm.length) {
+        if (
+          start < prev.end + 0.5 &&
+          curNorm.startsWith(`${prevNorm} `) &&
+          curNorm.length > prevNorm.length
+        ) {
           prev.text = collapsed;
           prev.end = Math.max(prev.end, end);
           cursor = prev.end;
@@ -286,16 +296,17 @@ export function normalizeSegments(
   const splitList: Array<{ start: number; end: number; text: string }> = [];
   for (const item of cleanedRaw) {
     const duration = Math.max(0.2, item.end - item.start);
-    const needsSplit = item.text.length > maxCueChars || duration > maxCueDuration + 0.75;
+    const visualLen = visualCharLength(item.text);
+    const needsSplit = visualLen > maxCueChars || duration > maxCueDuration + 0.75;
     if (!needsSplit) {
       splitList.push(item);
       continue;
     }
 
     const effectiveCap =
-      item.text.length > maxCueChars
+      visualLen > maxCueChars
         ? maxCueChars
-        : Math.max(28, Math.ceil(item.text.length / Math.ceil(duration / maxCueDuration)));
+        : Math.max(28, Math.ceil(visualLen / Math.ceil(duration / maxCueDuration)));
 
     const pieces = splitLongCueText(item.text, effectiveCap);
     if (pieces.length <= 1) {
@@ -303,12 +314,12 @@ export function normalizeSegments(
       continue;
     }
 
-    const totalWeight = pieces.reduce((acc, p) => acc + Math.max(1, p.length), 0);
+    const totalWeight = pieces.reduce((acc, p) => acc + Math.max(1, visualCharLength(p)), 0);
     let pieceCursor = item.start;
 
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
-      const frac = Math.max(1, p.length) / totalWeight;
+      const frac = Math.max(1, visualCharLength(p)) / totalWeight;
       const pieceEnd =
         i === pieces.length - 1 ? item.end : Math.min(item.end, pieceCursor + duration * frac);
       splitList.push({
@@ -341,20 +352,41 @@ export function normalizeSegments(
       }
     }
 
-    const idealMin = Math.max(minCueDuration, cur.text.length / targetMaxCps);
-    const maxAllowedEnd = next ? Math.max(end, next.start - 0.04) : ceiling ?? end + 1.5;
+    const idealMin = Math.max(minCueDuration, visualCharLength(cur.text) / targetMaxCps);
+    const nextBound = next ? Math.max(start + 0.15, next.start - 0.04) : null;
+    let maxAllowedEnd =
+      nextBound !== null ? nextBound : ceiling !== null ? ceiling : end + 1.5;
+    if (ceiling !== null) {
+      maxAllowedEnd = Math.min(maxAllowedEnd, ceiling);
+    }
 
     if (end - start < idealMin) {
-      end = Math.min(maxAllowedEnd, start + idealMin);
+      end = Math.min(Math.max(end, maxAllowedEnd), start + idealMin);
     }
     if (end - start > maxCueDuration) {
       end = start + maxCueDuration;
     }
+    if (nextBound !== null && end > nextBound) {
+      end = nextBound;
+    }
     if (ceiling !== null) {
+      if (start >= ceiling) {
+        start = Math.max(finalSegments[finalSegments.length - 1]?.end ?? 0, ceiling - 0.5);
+      }
       end = Math.min(ceiling, end);
     }
     if (end <= start + 0.15) {
-      end = start + 0.5;
+      const fallbackEnd = start + 0.5;
+      end =
+        ceiling !== null
+          ? Math.min(ceiling, nextBound !== null ? Math.min(nextBound, fallbackEnd) : fallbackEnd)
+          : nextBound !== null
+            ? Math.min(nextBound, fallbackEnd)
+            : fallbackEnd;
+      if (end <= start) {
+        // Skip impossible zero-length cue past ceiling
+        continue;
+      }
     }
 
     finalSegments.push({
@@ -458,7 +490,7 @@ function buildKaraokeDialogueLines(
   const allWords = tokenizedLines.flat();
   if (allWords.length === 0) return '';
 
-  const totalWeight = allWords.reduce((sum, w) => sum + Math.max(2, w.length), 0);
+  const totalWeight = allWords.reduce((sum, w) => sum + Math.max(2, visualCharLength(w)), 0);
   let remainingCs = totalCs;
   let globalIdx = 0;
 
@@ -470,7 +502,7 @@ function buildKaraokeDialogueLines(
           const isLast = globalIdx === allWords.length;
           const share = isLast
             ? Math.max(1, remainingCs)
-            : Math.max(1, Math.round((Math.max(2, word.length) / totalWeight) * totalCs));
+            : Math.max(1, Math.round((Math.max(2, visualCharLength(word)) / totalWeight) * totalCs));
           const cs = isLast ? share : Math.min(Math.max(1, remainingCs - (allWords.length - globalIdx)), share);
           remainingCs -= cs;
           return `{\\kf${cs}}${escapeAssDialogueText(word)}`;
@@ -492,6 +524,50 @@ function watermarkPositionToAlignment(pos: SubtitleStyle['watermarkPosition']): 
     default:
       return 9;
   }
+}
+
+type AssScriptSpec = {
+  styleName: string;
+  fontFamily: string;
+  rtl: boolean;
+  regex: RegExp;
+};
+
+// Order checked per cue; font families match Noto Sans / Unifont packages installed for libass
+const ASS_SCRIPT_SPECS: ReadonlyArray<AssScriptSpec> = [
+  { styleName: 'Script_Deva', fontFamily: 'Noto Sans Devanagari', rtl: false, regex: /[\u0900-\u097F]/g },
+  { styleName: 'Script_Arab', fontFamily: 'Noto Sans Arabic', rtl: true, regex: /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g },
+  { styleName: 'Script_Beng', fontFamily: 'Noto Sans Bengali', rtl: false, regex: /[\u0980-\u09FF]/g },
+  { styleName: 'Script_Guru', fontFamily: 'Noto Sans Gurmukhi', rtl: false, regex: /[\u0A00-\u0A7F]/g },
+  { styleName: 'Script_Gujr', fontFamily: 'Noto Sans Gujarati', rtl: false, regex: /[\u0A80-\u0AFF]/g },
+  { styleName: 'Script_Taml', fontFamily: 'Noto Sans Tamil', rtl: false, regex: /[\u0B80-\u0BFF]/g },
+  { styleName: 'Script_Telu', fontFamily: 'Noto Sans Telugu', rtl: false, regex: /[\u0C00-\u0C7F]/g },
+  { styleName: 'Script_Knda', fontFamily: 'Noto Sans Kannada', rtl: false, regex: /[\u0C80-\u0CFF]/g },
+  { styleName: 'Script_Mlym', fontFamily: 'Noto Sans Malayalam', rtl: false, regex: /[\u0D00-\u0D7F]/g },
+  { styleName: 'Script_Thai', fontFamily: 'Noto Sans Thai', rtl: false, regex: /[\u0E00-\u0E7F]/g },
+  { styleName: 'Script_Hebr', fontFamily: 'Noto Sans Hebrew', rtl: true, regex: /[\u0590-\u05FF]/g },
+  { styleName: 'Script_Cjk', fontFamily: 'Unifont', rtl: false, regex: /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/g },
+];
+
+function detectCueAssScript(text: string): AssScriptSpec | null {
+  let bestSpec: AssScriptSpec | null = null;
+  let bestCount = 0;
+  for (const spec of ASS_SCRIPT_SPECS) {
+    spec.regex.lastIndex = 0;
+    const matches = text.match(spec.regex);
+    const count = matches ? matches.length : 0;
+    if (count > bestCount) {
+      bestCount = count;
+      bestSpec = spec;
+    }
+  }
+  return bestCount > 0 ? bestSpec : null;
+}
+
+function wrapRtlIfNeeded(line: string, rtl: boolean): string {
+  if (!rtl) return line;
+  // RLE ... PDF ensures trailing punctuation stays on the left side in FriBidi/libass
+  return `\u202B${line}\u202C`;
 }
 
 export function formatAss(
@@ -539,9 +615,21 @@ export function formatAss(
   const marginV = Math.round(s.marginV * (playResY / 1080));
   const marginH = Math.round(s.marginH * (playResX / 1920));
 
-  const styles = [
-    `Style: Default,${s.fontFamily},${assFontSize},${primaryColour},${secondaryColour},${outlineColour},${backColour},${boldFlag},${italicFlag},0,0,100,100,0,0,${borderStyle},${assOutline},${assShadow},${s.alignment},${marginH},${marginH},${marginV},1`,
-  ];
+  const staticTextColour = hexToAssColor(s.textColor, 100);
+  const makeStyleLine = (styleName: string, fontFamily: string, forceStaticColor = false) =>
+    `Style: ${styleName},${fontFamily},${assFontSize},${forceStaticColor ? staticTextColour : primaryColour},${forceStaticColor ? staticTextColour : secondaryColour},${outlineColour},${backColour},${boldFlag},${italicFlag},0,0,100,100,0,0,${borderStyle},${assOutline},${assShadow},${s.alignment},${marginH},${marginH},${marginV},1`;
+
+  const styles = [makeStyleLine('Default', s.fontFamily)];
+  const addedScriptStyles = new Map<string, AssScriptSpec>();
+
+  for (const seg of segments) {
+    const spec = detectCueAssScript(seg.text);
+    if (spec && !addedScriptStyles.has(spec.styleName)) {
+      addedScriptStyles.set(spec.styleName, spec);
+      // RTL cues skip \kf tags to keep ligatures intact, so keep their base textColor
+      styles.push(makeStyleLine(spec.styleName, spec.fontFamily, isKaraoke && spec.rtl));
+    }
+  }
 
   const watermarkText = (s.watermarkText ?? '').trim();
   if (watermarkText) {
@@ -552,8 +640,10 @@ export function formatAss(
     const wmAlign = watermarkPositionToAlignment(s.watermarkPosition);
     const wmMarginV = Math.max(16, Math.round(28 * (playResY / 1080)));
     const wmMarginH = Math.max(18, Math.round(32 * (playResX / 1920)));
+    const wmSpec = detectCueAssScript(watermarkText);
+    const wmFont = wmSpec ? wmSpec.fontFamily : s.fontFamily;
     styles.push(
-      `Style: Watermark,${s.fontFamily},${wmSize},${wmPrimary},${wmPrimary},${wmOutline},${wmOutline},-1,0,0,0,100,100,0,0,1,1.5,1,${wmAlign},${wmMarginH},${wmMarginH},${wmMarginV},1`,
+      `Style: Watermark,${wmFont},${wmSize},${wmPrimary},${wmPrimary},${wmOutline},${wmOutline},-1,0,0,0,100,100,0,0,1,1.5,1,${wmAlign},${wmMarginH},${wmMarginH},${wmMarginV},1`,
     );
   }
 
@@ -578,17 +668,22 @@ export function formatAss(
     segments.length === 0
       ? ['Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,[No speech detected]']
       : segments.map((seg) => {
-          const wrapped = getWrappedLines(seg.text, s);
-          const payload = isKaraoke
-            ? buildKaraokeDialogueLines(wrapped, Math.max(0.1, seg.end - seg.start))
-            : wrapped.map(escapeAssDialogueText).join('\\N');
-          return `Dialogue: 0,${formatAssTimestamp(seg.start)},${formatAssTimestamp(seg.end)},Default,,0,0,0,,${payload}`;
+          const spec = detectCueAssScript(seg.text);
+          const styleName = spec ? spec.styleName : 'Default';
+          const isRtl = Boolean(spec?.rtl);
+          const wrapped = getWrappedLines(seg.text, s).map((line) => wrapRtlIfNeeded(line, isRtl));
+          const payload =
+            isKaraoke && !isRtl
+              ? buildKaraokeDialogueLines(wrapped, Math.max(0.1, seg.end - seg.start))
+              : wrapped.map(escapeAssDialogueText).join('\\N');
+          return `Dialogue: 0,${formatAssTimestamp(seg.start)},${formatAssTimestamp(seg.end)},${styleName},,0,0,0,,${payload}`;
         });
 
   if (watermarkText) {
     const endSec = segments.length > 0 ? Math.max(2, segments[segments.length - 1].end) : 10;
+    const wmSpec = detectCueAssScript(watermarkText);
     events.push(
-      `Dialogue: 1,0:00:00.00,${formatAssTimestamp(endSec)},Watermark,,0,0,0,,${escapeAssDialogueText(watermarkText)}`,
+      `Dialogue: 1,0:00:00.00,${formatAssTimestamp(endSec)},Watermark,,0,0,0,,${escapeAssDialogueText(wrapRtlIfNeeded(watermarkText, Boolean(wmSpec?.rtl)))}`,
     );
   }
 

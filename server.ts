@@ -846,8 +846,13 @@ app.post('/api/jobs/:id/restyle', requireAdminAuth, async (req, res) => {
         ? rawAspect
         : 'source';
     const rawQuality = req.body?.quality;
-    const quality: VideoExportQuality =
-      rawQuality === 'high' || rawQuality === 'compact' ? rawQuality : 'balanced';
+    const quality: VideoExportQuality | undefined =
+      rawQuality === 'master' ||
+      rawQuality === 'high' ||
+      rawQuality === 'balanced' ||
+      rawQuality === 'compact'
+        ? rawQuality
+        : undefined;
 
     const { job, error } = await jobManager.restyleJob(
       String(req.params.id),
@@ -999,8 +1004,16 @@ app.post('/api/queue/resume', requireAdminAuth, (_req, res) => {
 
 app.patch('/api/settings', requireAdminAuth, (req, res) => {
   try {
-    const settings = jobManager.updateSettings(req.body ?? {});
-    res.json({ settings });
+    const rawBody =
+      req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const { syncTelegramChats, ...partial } = rawBody;
+    const prevDefaultModel = jobManager.getSnapshot().settings.defaultModel;
+    const settings = jobManager.updateSettings(partial);
+    const shouldSyncChats =
+      syncTelegramChats === true ||
+      (syncTelegramChats !== false && settings.defaultModel !== prevDefaultModel);
+    const syncedChats = shouldSyncChats ? jobManager.syncTelegramChatsToDefaultModel() : 0;
+    res.json({ settings, syncedChats });
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : 'Invalid settings payload',

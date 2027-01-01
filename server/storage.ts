@@ -3,12 +3,13 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type {
-  ActivityLogEntry,
-  BotSettings,
-  ChatPreferences,
-  JobRecord,
-  SubtitleSegment,
+import {
+  sanitizeVideoExportQuality,
+  type ActivityLogEntry,
+  type BotSettings,
+  type ChatPreferences,
+  type JobRecord,
+  type SubtitleSegment,
 } from '../src/shared/types.ts';
 import {
   DEFAULT_SUBTITLE_STYLE,
@@ -60,6 +61,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
   memoryGuardThresholdPct: 85,
   defaultEnhanceSpeech: true,
   defaultTask: 'transcribe',
+  defaultVideoQuality: 'master',
   initialPrompt: '',
   telegramApiBaseUrl: '',
   retentionDays: 0,
@@ -476,6 +478,7 @@ export function loadPersistedState(): { state: PersistedState; recoveredCount: n
           : DEFAULT_SETTINGS.defaultEnhanceSpeech,
       defaultTask:
         parsed.settings?.defaultTask === 'translate' ? 'translate' : 'transcribe',
+      defaultVideoQuality: sanitizeVideoExportQuality(parsed.settings?.defaultVideoQuality),
       initialPrompt: sanitizeInitialPrompt(parsed.settings?.initialPrompt),
       telegramApiBaseUrl: (() => {
         try {

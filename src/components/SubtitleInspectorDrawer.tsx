@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   FORMAT_META,
+  VIDEO_QUALITY_OPTIONS,
   type CustomWhisperModelConfig,
   type SubtitleAlignment,
   type SubtitleFormat,
@@ -42,7 +43,7 @@ import {
   SUBTITLE_STYLE_PRESETS,
   type SubtitleFontFamily,
 } from '../shared/subtitleStyles.ts';
-import { getAllModelDefinitions } from '../shared/whisperModels.ts';
+import { getAllModelDefinitions, isTinyAsrModelId } from '../shared/whisperModels.ts';
 import { api, type JobDetailResponse } from '../lib/api.ts';
 import { getModelStatusDisplay } from '../lib/modelStatus.ts';
 import {
@@ -63,6 +64,7 @@ interface SubtitleInspectorDrawerProps {
   authToken: string | null;
   customModels?: CustomWhisperModelConfig[];
   defaultModel?: WhisperModelId;
+  defaultVideoQuality?: VideoExportQuality;
   models?: WhisperModelStatus[];
   onActionSuccess: (msg: string) => void;
   onActionError: (msg: string) => void;
@@ -106,6 +108,7 @@ export function SubtitleInspectorDrawer({
   authToken,
   customModels,
   defaultModel,
+  defaultVideoQuality,
   models,
   onActionSuccess,
   onActionError,
@@ -124,7 +127,9 @@ export function SubtitleInspectorDrawer({
   const [styleDraft, setStyleDraft] = useState<SubtitleStyle>(DEFAULT_SUBTITLE_STYLE);
   const [reburnMp4, setReburnMp4] = useState(false);
   const [exportAspect, setExportAspect] = useState<VideoExportAspect>('source');
-  const [exportQuality, setExportQuality] = useState<VideoExportQuality>('balanced');
+  const [exportQuality, setExportQuality] = useState<VideoExportQuality>(
+    defaultVideoQuality ?? 'master',
+  );
   const [restyling, setRestyling] = useState(false);
 
   // Synced media preview state
@@ -180,6 +185,12 @@ export function SubtitleInspectorDrawer({
       return defaultModel && validIds.has(defaultModel) ? defaultModel : 'whisper-tiny';
     });
   }, [customModels, defaultModel]);
+
+  useEffect(() => {
+    if (defaultVideoQuality) {
+      setExportQuality(defaultVideoQuality);
+    }
+  }, [defaultVideoQuality, jobId]);
 
   const syncCueDraftsFromSegments = useCallback((segs: SubtitleSegment[]) => {
     setCueDrafts(
@@ -1177,7 +1188,7 @@ export function SubtitleInspectorDrawer({
                             className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]"
                           >
                             <option value="source">Original Source Ratio</option>
-                            <option value="16:9">16:9 Landscape (YouTube · 1080p)</option>
+                            <option value="16:9">16:9 Landscape (YouTube · Native Res)</option>
                             <option value="9:16">9:16 Vertical (Reels / Shorts)</option>
                             <option value="1:1">1:1 Square (Social Feed)</option>
                           </select>
@@ -1195,12 +1206,19 @@ export function SubtitleInspectorDrawer({
                             onChange={(e) => setExportQuality(e.target.value as VideoExportQuality)}
                             className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]"
                           >
-                            <option value="high">High (CRF 18 · Larger file)</option>
-                            <option value="balanced">Balanced (CRF 23 · Recommended)</option>
-                            <option value="compact">Compact (CRF 28 · Fast share)</option>
+                            {VIDEO_QUALITY_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
                           </select>
                         </div>
                       </div>
+                    )}
+                    {reburnMp4 && !job.sourceDeleted && job.mediaType === 'video' && (
+                      <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        Preserves native resolution, 10-bit depth, color tags &amp; original audio stream copy (256k AAC fallback).
+                      </p>
                     )}
 
                     {/* Re-burn option & Apply CTA */}
@@ -1739,6 +1757,11 @@ export function SubtitleInspectorDrawer({
                     </div>
                   );
                 })()}
+                {!job.sourceDeleted && rerunTask === 'translate' && isTinyAsrModelId(rerunModel) && (
+                  <p className="mt-1 text-[11px] text-[#D97706] dark:text-[#FBBF24]">
+                    TinyASR transcribes in the spoken language; pick a Whisper model for English translation.
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

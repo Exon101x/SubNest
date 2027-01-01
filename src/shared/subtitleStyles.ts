@@ -336,6 +336,15 @@ export function hexToRgba(hex: string, opacityPct = 100): string {
 }
 
 /**
+ * Measures approximate visual character count by ignoring zero-width combining
+ * marks (e.g. Devanagari vowel matras, Arabic diacritics) so wrapped lines stay
+ * balanced on Indic, Arabic, and mixed-script captions.
+ */
+export function visualCharLength(text: string): number {
+  return text.replace(/\p{M}+/gu, '').length;
+}
+
+/**
  * Wraps caption text into visually balanced lines respecting maxCharsPerLine and maxLines,
  * preventing awkward single-word orphan bottom lines.
  */
@@ -348,8 +357,9 @@ export function wrapSubtitleLines(
   const normalized = rawText.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
   const text = uppercase ? normalized.toUpperCase() : normalized;
+  const totalLen = visualCharLength(text);
 
-  if (text.length <= maxCharsPerLine || maxLines === 1) {
+  if (totalLen <= maxCharsPerLine || maxLines === 1) {
     return [text];
   }
 
@@ -357,21 +367,23 @@ export function wrapSubtitleLines(
   if (words.length <= 1) return [text];
 
   // For 2-line captions that fit within 2 * maxCharsPerLine, pick the most visually balanced split
-  if (maxLines === 2 && text.length <= maxCharsPerLine * 2 + 2) {
+  if (maxLines === 2 && totalLen <= maxCharsPerLine * 2 + 2) {
     let bestSplit = -1;
     let bestScore = Infinity;
 
     for (let i = 1; i < words.length; i++) {
       const line1 = words.slice(0, i).join(' ');
       const line2 = words.slice(i).join(' ');
-      if (line1.length > maxCharsPerLine && line2.length > maxCharsPerLine) continue;
+      const len1 = visualCharLength(line1);
+      const len2 = visualCharLength(line2);
+      if (len1 > maxCharsPerLine && len2 > maxCharsPerLine) continue;
 
       const overflowPenalty =
-        Math.max(0, line1.length - maxCharsPerLine) * 8 +
-        Math.max(0, line2.length - maxCharsPerLine) * 8;
-      // Slightly prefer splitting right after punctuation
-      const punctBonus = /[,.;:!?]$/.test(words[i - 1]) ? -6 : 0;
-      const diff = Math.abs(line1.length - line2.length);
+        Math.max(0, len1 - maxCharsPerLine) * 8 +
+        Math.max(0, len2 - maxCharsPerLine) * 8;
+      // Slightly prefer splitting right after punctuation (including Indic danda & Arabic/CJK)
+      const punctBonus = /[,.;:!?।॥。！？،؛؟]$/.test(words[i - 1]) ? -6 : 0;
+      const diff = Math.abs(len1 - len2);
       const score = diff + overflowPenalty + punctBonus;
       if (score < bestScore) {
         bestScore = score;
@@ -387,7 +399,7 @@ export function wrapSubtitleLines(
   // Greedy balanced packing up to maxLines
   const targetWidth = Math.min(
     maxCharsPerLine,
-    Math.ceil(text.length / Math.min(maxLines, Math.ceil(text.length / maxCharsPerLine))),
+    Math.ceil(totalLen / Math.min(maxLines, Math.ceil(totalLen / maxCharsPerLine))),
   );
 
   const lines: string[] = [];
@@ -399,7 +411,7 @@ export function wrapSubtitleLines(
       continue;
     }
     const candidate = `${current} ${word}`;
-    if (candidate.length <= targetWidth || lines.length >= maxLines - 1) {
+    if (visualCharLength(candidate) <= targetWidth || lines.length >= maxLines - 1) {
       current = candidate;
     } else {
       lines.push(current);

@@ -1,5 +1,6 @@
 import type { CustomStylePreset, SubtitleStyle } from './subtitleStyles.ts';
 import type {
+  AsrEngineType,
   CustomWhisperModelConfig,
   WhisperModelTier,
   WhisperQuantization,
@@ -17,6 +18,7 @@ export type {
 } from './subtitleStyles.ts';
 
 export type {
+  AsrEngineType,
   CustomWhisperModelConfig,
   WhisperModelDefinition,
   WhisperModelTier,
@@ -31,7 +33,51 @@ export type WhisperTask = 'transcribe' | 'translate';
 
 export type VideoExportAspect = 'source' | '16:9' | '9:16' | '1:1';
 
-export type VideoExportQuality = 'high' | 'balanced' | 'compact';
+export type VideoExportQuality = 'master' | 'high' | 'balanced' | 'compact';
+
+export const VIDEO_QUALITY_OPTIONS: ReadonlyArray<{
+  id: VideoExportQuality;
+  label: string;
+  shortLabel: string;
+  crf: string;
+  preset: string;
+}> = [
+  {
+    id: 'master',
+    label: 'Master (CRF 16 · Visually Lossless · Slow)',
+    shortLabel: 'Master (CRF 16)',
+    crf: '16',
+    preset: 'slow',
+  },
+  {
+    id: 'high',
+    label: 'High (CRF 18 · Crisp · Medium)',
+    shortLabel: 'High (CRF 18)',
+    crf: '18',
+    preset: 'medium',
+  },
+  {
+    id: 'balanced',
+    label: 'Balanced (CRF 23 · Fast)',
+    shortLabel: 'Balanced (CRF 23)',
+    crf: '23',
+    preset: 'fast',
+  },
+  {
+    id: 'compact',
+    label: 'Compact (CRF 28 · Small File)',
+    shortLabel: 'Compact (CRF 28)',
+    crf: '28',
+    preset: 'veryfast',
+  },
+];
+
+export function sanitizeVideoExportQuality(raw: unknown): VideoExportQuality {
+  if (raw === 'master' || raw === 'high' || raw === 'balanced' || raw === 'compact') {
+    return raw;
+  }
+  return 'master';
+}
 
 export type JobSource = 'telegram' | 'local_upload';
 
@@ -131,6 +177,7 @@ export interface BotSettings {
   memoryGuardThresholdPct: number;
   defaultEnhanceSpeech: boolean;
   defaultTask: WhisperTask;
+  defaultVideoQuality: VideoExportQuality;
   initialPrompt: string;
   telegramApiBaseUrl: string;
   retentionDays: number;
@@ -172,6 +219,7 @@ export interface WhisperModelStatus {
   tier: WhisperModelTier;
   dtype: WhisperQuantization;
   builtIn: boolean;
+  engine?: AsrEngineType;
   cached: boolean;
   loaded: boolean;
   inUse: boolean;

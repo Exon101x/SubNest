@@ -22,6 +22,7 @@
         "react-dom": "^19.0.1",
         "react-is": "^19.3.1",
         "recharts": "^3.11.3",
+        "tinyasr-node": "^0.1.2",
         "vite": "^8.3.0",
         "ws": "^8.23.1",
       },
@@ -782,6 +783,24 @@
     "text-decoder": ["text-decoder@1.2.7", "", { "dependencies": { "b4a": "^1.6.4" } }, "sha512-vlLytXkeP4xvEq2otHeJfSQIRyWxo/oZGEbXrtEEF9Hnmrdly59sUbzZ/QgyWuLYHctCHxFF4tRQZNQ9k60ExQ=="],
 
     "tiny-invariant": ["tiny-invariant@1.3.3", "", {}, "sha512-+FbBPE1o9QAYvviau/qC5SE3caw21q3xkvWKBtja5vgqOWIHHJ3ioaq1VPfn/Szqctz2bU/oYeKd9/z5BL+PVg=="],
+
+    "tinyasr-node": ["tinyasr-node@0.1.2", "", { "optionalDependencies": { "tinyasr-node-darwin-arm64": "0.1.2", "tinyasr-node-darwin-x64": "0.1.2", "tinyasr-node-linux-arm64-gnu": "0.1.2", "tinyasr-node-linux-arm64-musl": "0.1.2", "tinyasr-node-linux-x64-gnu": "0.1.2", "tinyasr-node-linux-x64-musl": "0.1.2", "tinyasr-node-win32-arm64-msvc": "0.1.2", "tinyasr-node-win32-x64-msvc": "0.1.2" }, "bin": { "tinyasr": "dist/cli.js" } }, "sha512-7UYpZV1DNkH0H/8VCl9Hfv0hdlt/BFyobUCN1H+NqVlpod4JYqnl5ZvhVLoIw794gVC2dLjanCCO5UL4K4mizg=="],
+
+    "tinyasr-node-darwin-arm64": ["tinyasr-node-darwin-arm64@0.1.2", "", { "os": "darwin", "cpu": "arm64" }, "sha512-+V2yCMB+SLCXlLN5rnVT/xwpL8dFKkr2FQKWW1AqkHEMHQA4nHQ2ihRiao0u8OLiykmnaUiMPCxKBpBE6EsDoQ=="],
+
+    "tinyasr-node-darwin-x64": ["tinyasr-node-darwin-x64@0.1.2", "", { "os": "darwin", "cpu": "x64" }, "sha512-/XUML0ns4GIlhbs8Z/NdN4s1licHLOPEZ4i/QxoRlsbQY4JIQ+2YqmcSkNUcfnFULcTUSYcbgVYVqR1QEaXH6g=="],
+
+    "tinyasr-node-linux-arm64-gnu": ["tinyasr-node-linux-arm64-gnu@0.1.2", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-V4xOMjF5mQ0CTco+RgIgrndSbcQ1MN2fSFzVgIdQUF1eSbJXHNatHecT4GlXTxLdeyxFbkV6V7JjWylXHWvZkA=="],
+
+    "tinyasr-node-linux-arm64-musl": ["tinyasr-node-linux-arm64-musl@0.1.2", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-wl/Suh43DfJ8yvijHeIzQWbGMXVPbTEot8YVNwssAe04B85x7hBJS0M+5n+1cO+4StguNyprtx2WZHJExyIm1g=="],
+
+    "tinyasr-node-linux-x64-gnu": ["tinyasr-node-linux-x64-gnu@0.1.2", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-uuZ5VwEFqvG4ODQxCRT2lUZQd8/g/d0WSwMpI3emmHCZI2WFuUbuPIR90cjvtsITvl62vGr1ayP2lGipgZY2Tw=="],
+
+    "tinyasr-node-linux-x64-musl": ["tinyasr-node-linux-x64-musl@0.1.2", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-OiQC32S4oHJoXNZbdS6iyVS0r54Euz7Y+33zTxzEvZH6qb923whk9BYIRSpHOLGI03vZIIBdQ0PlBNzShLaSCA=="],
+
+    "tinyasr-node-win32-arm64-msvc": ["tinyasr-node-win32-arm64-msvc@0.1.2", "", { "os": "win32", "cpu": "arm64" }, "sha512-ojr78rCIiv/LW0w0iKTM7eRdHiXm6RCUli8w3zY4/wcvBtojEsID1LoyEELr1ve8Tmp3XB4yN+8gyoegChEQLw=="],
+
+    "tinyasr-node-win32-x64-msvc": ["tinyasr-node-win32-x64-msvc@0.1.2", "", { "os": "win32", "cpu": "x64" }, "sha512-U8ICUxE2mNv3Cq6Inn8t1GuRD4CJ6g3iBNsLCTg3xopTIpvK6c2g4Ak+72KVqP9uLLFZXV3953MdAEdObawCfg=="],
 
     "tinyglobby": ["tinyglobby@0.2.17", "", { "dependencies": { "fdir": "^6.5.0", "picomatch": "^4.0.4" } }, "sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g=="],
 

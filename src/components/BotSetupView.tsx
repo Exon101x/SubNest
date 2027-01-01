@@ -15,11 +15,13 @@ import {
 import {
   FORMAT_META,
   SUPPORTED_LANGUAGES,
+  VIDEO_QUALITY_OPTIONS,
   type BotSettings,
   type BotStatus,
   type SubtitleFormat,
   type SubtitleStyle,
   type SystemDiagnostics,
+  type VideoExportQuality,
   type WebhookEventType,
   type WhisperModelId,
   type WhisperTask,
@@ -27,6 +29,7 @@ import {
 import { DEFAULT_SUBTITLE_STYLE } from '../shared/subtitleStyles.ts';
 import {
   getAllModelDefinitions,
+  isTinyAsrModelId,
   RECOMMENDED_CUSTOM_MODEL_TEMPLATES,
   type WhisperQuantization,
 } from '../shared/whisperModels.ts';
@@ -74,6 +77,7 @@ export function BotSetupView({
   const [defaultModel, setDefaultModel] = useState<WhisperModelId>('whisper-tiny');
   const [defaultLanguage, setDefaultLanguage] = useState<string>('auto');
   const [defaultTask, setDefaultTask] = useState<WhisperTask>('transcribe');
+  const [defaultVideoQuality, setDefaultVideoQuality] = useState<VideoExportQuality>('master');
   const [defaultFormats, setDefaultFormats] = useState<SubtitleFormat[]>(['srt', 'vtt', 'txt']);
   const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyle>({
     ...DEFAULT_SUBTITLE_STYLE,
@@ -94,6 +98,7 @@ export function BotSetupView({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookEvents, setWebhookEvents] = useState<WebhookEventType[]>(['completed', 'failed']);
   const [watchFolderEnabled, setWatchFolderEnabled] = useState(false);
+  const [syncTelegramChats, setSyncTelegramChats] = useState(true);
 
   const [saving, setSaving] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
@@ -138,6 +143,7 @@ export function BotSetupView({
     setDefaultModel(s.defaultModel);
     setDefaultLanguage(s.defaultLanguage);
     setDefaultTask(s.defaultTask ?? 'transcribe');
+    setDefaultVideoQuality(s.defaultVideoQuality ?? 'master');
     setDefaultFormats(s.defaultFormats);
     setDefaultSubtitleStyle(s.defaultSubtitleStyle ?? { ...DEFAULT_SUBTITLE_STYLE });
     setAllowedChatsText(s.allowedChatIds.join(', '));
@@ -182,6 +188,7 @@ export function BotSetupView({
       defaultModel !== settings.defaultModel ||
       defaultLanguage !== settings.defaultLanguage ||
       defaultTask !== (settings.defaultTask ?? 'transcribe') ||
+      defaultVideoQuality !== (settings.defaultVideoQuality ?? 'master') ||
       draftFormats !== savedFormats ||
       draftStyleJson !== savedStyleJson ||
       draftChats !== savedChats ||
@@ -206,6 +213,7 @@ export function BotSetupView({
     defaultModel,
     defaultLanguage,
     defaultTask,
+    defaultVideoQuality,
     defaultFormats,
     defaultSubtitleStyle,
     allowedChatsText,
@@ -324,6 +332,7 @@ export function BotSetupView({
         defaultModel,
         defaultLanguage,
         defaultTask,
+        defaultVideoQuality,
         defaultFormats,
         defaultSubtitleStyle,
         allowedChatIds,
@@ -342,6 +351,7 @@ export function BotSetupView({
         webhookUrl: webhookUrl.trim(),
         webhookEvents,
         watchFolderEnabled,
+        syncTelegramChats,
       });
       if (res.settings.defaultModel !== defaultModel) {
         onToast(
@@ -352,9 +362,13 @@ export function BotSetupView({
       syncFromSettings(res.settings);
       isDirtyRef.current = false;
       const savedModelDef = allModels.find((m) => m.id === res.settings.defaultModel);
+      const syncNote =
+        res.syncedChats && res.syncedChats > 0
+          ? ` · synced ${res.syncedChats} Telegram chat${res.syncedChats === 1 ? '' : 's'}`
+          : '';
       onToast(
         'success',
-        `Saved settings (default model: ${savedModelDef?.shortLabel ?? res.settings.defaultModel}).`,
+        `Saved settings (default model: ${savedModelDef?.shortLabel ?? res.settings.defaultModel}${syncNote}).`,
       );
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to save settings');
@@ -367,7 +381,10 @@ export function BotSetupView({
     if (switchingDefaultId || !allModels.some((m) => m.id === modelId)) return;
     setSwitchingDefaultId(modelId);
     try {
-      const res = await api.updateSettings(authToken, { defaultModel: modelId });
+      const res = await api.updateSettings(authToken, {
+        defaultModel: modelId,
+        syncTelegramChats,
+      });
       if (res.settings.defaultModel !== modelId) {
         onToast(
           'error',
@@ -379,7 +396,11 @@ export function BotSetupView({
       const modelLabel =
         allModels.find((m) => m.id === res.settings.defaultModel)?.shortLabel ??
         res.settings.defaultModel;
-      onToast('success', `Active default Whisper model switched to ${modelLabel}.`);
+      const syncNote =
+        res.syncedChats && res.syncedChats > 0
+          ? ` and synced ${res.syncedChats} Telegram chat${res.syncedChats === 1 ? '' : 's'}`
+          : '';
+      onToast('success', `Active default Whisper model switched to ${modelLabel}${syncNote}.`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to switch default model');
     } finally {
@@ -751,7 +772,7 @@ export function BotSetupView({
         </div>
 
         <div className="space-y-5 px-5 py-5">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             <div>
               <label
                 htmlFor="cfg-model"
@@ -809,6 +830,19 @@ export function BotSetupView({
                   </p>
                 );
               })()}
+              <label
+                htmlFor="cfg-sync-chats"
+                className="mt-1.5 flex cursor-pointer items-center gap-2 text-[11px] text-[#475569] select-none dark:text-[#94A3B8]"
+              >
+                <input
+                  id="cfg-sync-chats"
+                  type="checkbox"
+                  checked={syncTelegramChats}
+                  onChange={(e) => setSyncTelegramChats(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB] dark:border-[#334155] dark:bg-[#1E293B]"
+                />
+                <span>Sync existing Telegram chats on save</span>
+              </label>
             </div>
 
             <div>
@@ -848,6 +882,35 @@ export function BotSetupView({
                 <option value="transcribe">Transcribe (Original Language)</option>
                 <option value="translate">Translate to English</option>
               </select>
+              {defaultTask === 'translate' && isTinyAsrModelId(defaultModel) && (
+                <p className="mt-1 text-[11px] text-[#D97706] dark:text-[#FBBF24]">
+                  TinyASR transcribes in the spoken language; use a Whisper model for English translation.
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="cfg-video-quality"
+                className="mb-1.5 block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
+              >
+                Default Video Quality (H.264)
+              </label>
+              <select
+                id="cfg-video-quality"
+                value={defaultVideoQuality}
+                onChange={(e) => setDefaultVideoQuality(e.target.value as VideoExportQuality)}
+                className="w-full rounded-md border border-[#CBD5E1] bg-[#FFFFFF] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:focus:border-[#60A5FA]"
+              >
+                {VIDEO_QUALITY_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                Preserves native resolution, 10-bit depth, color tags &amp; original audio when possible.
+              </p>
             </div>
 
             <div>
@@ -1509,6 +1572,16 @@ export function BotSetupView({
                           </span>
                           <span className="text-[11px] font-medium text-[#D97706] dark:text-[#FBBF24]">
                             Selected (unsaved)
+                          </span>
+                        </>
+                      )}
+                      {model.engine === 'tinyasr' && (
+                        <>
+                          <span className="text-[#CBD5E1] dark:text-[#334155]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[11px] font-medium text-[#0891B2] dark:text-[#22D3EE]">
+                            TinyASR
                           </span>
                         </>
                       )}

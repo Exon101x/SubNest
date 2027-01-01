@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   FORMAT_META,
+  sanitizeVideoExportQuality,
   type ActivityLogEntry,
   type BotSettings,
   type BotStatus,
@@ -48,6 +49,7 @@ import {
   extractAudioToPcmFile,
   probeMedia,
   resolveExportDimensions,
+  type MediaProbeResult,
 } from './mediaProcessor.ts';
 import {
   assertPathInside,
@@ -704,6 +706,33 @@ export class JobManager {
     return next;
   }
 
+  public syncTelegramChatsToDefaultModel(): number {
+    const targetModel = this.state.settings.defaultModel;
+    if (!isRegisteredWhisperModel(targetModel)) return 0;
+
+    let syncedCount = 0;
+    for (const chatId of Object.keys(this.state.chatPreferences)) {
+      const pref = this.state.chatPreferences[chatId];
+      if (!pref) continue;
+      if (pref.model !== targetModel) {
+        pref.model = targetModel;
+        syncedCount += 1;
+      }
+    }
+
+    if (syncedCount > 0) {
+      savePersistedState(this.state);
+      const modelDef = getWhisperModelDefinition(targetModel);
+      this.addLog(
+        'info',
+        'bot',
+        `Synced ${syncedCount} Telegram chat${syncedCount === 1 ? '' : 's'} to default model ${modelDef?.shortLabel ?? targetModel}.`,
+      );
+    }
+
+    return syncedCount;
+  }
+
   public updateSettings(partial: Partial<BotSettings>): BotSettings {
     syncCustomWhisperModels(this.state.settings.customModels ?? []);
     const next: BotSettings = { ...this.state.settings };
@@ -789,6 +818,9 @@ export class JobManager {
     }
     if (partial.defaultTask === 'transcribe' || partial.defaultTask === 'translate') {
       next.defaultTask = partial.defaultTask;
+    }
+    if (partial.defaultVideoQuality !== undefined) {
+      next.defaultVideoQuality = sanitizeVideoExportQuality(partial.defaultVideoQuality);
     }
     if (typeof partial.initialPrompt === 'string') {
       next.initialPrompt = sanitizeInitialPrompt(partial.initialPrompt);
@@ -1469,13 +1501,12 @@ export class JobManager {
 
     let videoWidth = job.videoWidth ?? null;
     let videoHeight = job.videoHeight ?? null;
-    let audioCodec: string | null = null;
+    let probeMeta: MediaProbeResult | null = null;
 
     if (reburnMp4 && sourcePath && fs.existsSync(sourcePath)) {
-      const probeRes = await probeMedia(sourcePath, job.mediaType);
-      videoWidth = probeRes.width ?? videoWidth;
-      videoHeight = probeRes.height ?? videoHeight;
-      audioCodec = probeRes.audioCodec;
+      probeMeta = await probeMedia(sourcePath, job.mediaType);
+      videoWidth = probeMeta.width ?? videoWidth;
+      videoHeight = probeMeta.height ?? videoHeight;
       job.videoWidth = videoWidth;
       job.videoHeight = videoHeight;
     }
@@ -1530,12 +1561,22 @@ export class JobManager {
           undefined,
           undefined,
           {
-            audioCodec,
+            audioCodec: probeMeta?.audioCodec ?? null,
+            audioSampleRate: probeMeta?.audioSampleRate ?? null,
+            audioChannels: probeMeta?.audioChannels ?? null,
             width: videoWidth,
             height: videoHeight,
+            pixFmt: probeMeta?.pixFmt ?? null,
+            colorPrimaries: probeMeta?.colorPrimaries ?? null,
+            colorTransfer: probeMeta?.colorTransfer ?? null,
+            colorSpace: probeMeta?.colorSpace ?? null,
+            colorRange: probeMeta?.colorRange ?? null,
             threads: computeFfmpegThreadBudget(Math.max(1, this.activeSlots.size)),
             aspectRatio: exportOptions?.aspectRatio,
-            quality: exportOptions?.quality,
+            quality:
+              exportOptions?.quality ??
+              this.state.settings.defaultVideoQuality ??
+              'master',
           },
         );
       });
@@ -1649,12 +1690,11 @@ export class JobManager {
 
     let videoWidth = job.videoWidth ?? null;
     let videoHeight = job.videoHeight ?? null;
-    let audioCodec: string | null = null;
+    let probeMeta: MediaProbeResult | null = null;
     if (reburnMp4 && sourcePath && fs.existsSync(sourcePath)) {
-      const probeRes = await probeMedia(sourcePath, job.mediaType);
-      videoWidth = probeRes.width ?? videoWidth;
-      videoHeight = probeRes.height ?? videoHeight;
-      audioCodec = probeRes.audioCodec;
+      probeMeta = await probeMedia(sourcePath, job.mediaType);
+      videoWidth = probeMeta.width ?? videoWidth;
+      videoHeight = probeMeta.height ?? videoHeight;
       job.videoWidth = videoWidth;
       job.videoHeight = videoHeight;
     }
@@ -1701,10 +1741,18 @@ export class JobManager {
           undefined,
           undefined,
           {
-            audioCodec,
+            audioCodec: probeMeta?.audioCodec ?? null,
+            audioSampleRate: probeMeta?.audioSampleRate ?? null,
+            audioChannels: probeMeta?.audioChannels ?? null,
             width: videoWidth,
             height: videoHeight,
+            pixFmt: probeMeta?.pixFmt ?? null,
+            colorPrimaries: probeMeta?.colorPrimaries ?? null,
+            colorTransfer: probeMeta?.colorTransfer ?? null,
+            colorSpace: probeMeta?.colorSpace ?? null,
+            colorRange: probeMeta?.colorRange ?? null,
             threads: computeFfmpegThreadBudget(Math.max(1, this.activeSlots.size)),
+            quality: this.state.settings.defaultVideoQuality ?? 'master',
           },
         );
       });
@@ -2150,15 +2198,14 @@ export class JobManager {
       segments.length > 0 ? Math.round(segments[segments.length - 1].end * 100) / 100 : null;
     let videoWidth: number | null = null;
     let videoHeight: number | null = null;
-    let audioCodec: string | null = null;
+    let probeMeta: MediaProbeResult | null = null;
 
     if (hasVideo && params.videoFilePath) {
       const safeVideo = assertPathInside(UPLOADS_DIR, params.videoFilePath);
-      const probe = await probeMedia(safeVideo, 'video');
-      durationSec = probe.durationSec ?? durationSec;
-      videoWidth = probe.width;
-      videoHeight = probe.height;
-      audioCodec = probe.audioCodec;
+      probeMeta = await probeMedia(safeVideo, 'video');
+      durationSec = probeMeta.durationSec ?? durationSec;
+      videoWidth = probeMeta.width;
+      videoHeight = probeMeta.height;
     }
 
     const outDir = getJobOutputDir(id);
@@ -2211,10 +2258,18 @@ export class JobManager {
           undefined,
           undefined,
           {
-            audioCodec,
+            audioCodec: probeMeta?.audioCodec ?? null,
+            audioSampleRate: probeMeta?.audioSampleRate ?? null,
+            audioChannels: probeMeta?.audioChannels ?? null,
             width: videoWidth,
             height: videoHeight,
+            pixFmt: probeMeta?.pixFmt ?? null,
+            colorPrimaries: probeMeta?.colorPrimaries ?? null,
+            colorTransfer: probeMeta?.colorTransfer ?? null,
+            colorSpace: probeMeta?.colorSpace ?? null,
+            colorRange: probeMeta?.colorRange ?? null,
             threads: computeFfmpegThreadBudget(Math.max(1, this.activeSlots.size)),
+            quality: this.state.settings.defaultVideoQuality ?? 'master',
           },
         );
       });
@@ -2645,9 +2700,17 @@ export class JobManager {
               undefined,
               {
                 audioCodec: probe.audioCodec,
+                audioSampleRate: probe.audioSampleRate,
+                audioChannels: probe.audioChannels,
                 width: job.videoWidth,
                 height: job.videoHeight,
+                pixFmt: probe.pixFmt,
+                colorPrimaries: probe.colorPrimaries,
+                colorTransfer: probe.colorTransfer,
+                colorSpace: probe.colorSpace,
+                colorRange: probe.colorRange,
                 threads: computeFfmpegThreadBudget(this.activeSlots.size),
+                quality: this.state.settings.defaultVideoQuality ?? 'master',
               },
             );
             const st = await fsp.stat(burnedPath);

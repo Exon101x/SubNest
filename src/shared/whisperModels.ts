@@ -1,5 +1,6 @@
 export type WhisperQuantization = 'q8' | 'q4' | 'fp32';
 export type WhisperModelTier = 'standard' | 'high-scale' | 'custom';
+export type AsrEngineType = 'whisper' | 'tinyasr';
 
 export interface WhisperModelDefinition {
   id: string;
@@ -12,6 +13,8 @@ export interface WhisperModelDefinition {
   tier: WhisperModelTier;
   dtype: WhisperQuantization;
   builtIn: boolean;
+  engine?: AsrEngineType;
+  tinyasrSource?: string;
 }
 
 export interface CustomWhisperModelConfig {
@@ -83,6 +86,48 @@ export const BUILTIN_WHISPER_MODELS: ReadonlyArray<WhisperModelDefinition> = [
     tier: 'high-scale',
     dtype: 'q4',
     builtIn: true,
+  },
+  {
+    id: 'tinyasr-auto',
+    label: 'TinyASR Auto (Ultra-Fast · 75 Languages)',
+    shortLabel: 'TinyASR Auto',
+    repoId: 'TelegramMessenger/TinyASR (auto)',
+    approxSizeMb: 42,
+    minRamGb: 0.3,
+    paramsLabel: '60M INT4',
+    tier: 'standard',
+    dtype: 'q4',
+    builtIn: true,
+    engine: 'tinyasr',
+    tinyasrSource: 'auto',
+  },
+  {
+    id: 'tinyasr-en-ru-uk',
+    label: 'TinyASR EN/RU/UK (Ultra-Fast · Zipformer)',
+    shortLabel: 'TinyASR EN/RU/UK',
+    repoId: 'TelegramMessenger/TinyASR (en-ru-uk)',
+    approxSizeMb: 35,
+    minRamGb: 0.2,
+    paramsLabel: '60M INT4',
+    tier: 'standard',
+    dtype: 'q4',
+    builtIn: true,
+    engine: 'tinyasr',
+    tinyasrSource: 'en-ru-uk',
+  },
+  {
+    id: 'tinyasr-es-it-pt',
+    label: 'TinyASR EN/ES/IT/PT (Ultra-Fast · Zipformer)',
+    shortLabel: 'TinyASR ES/IT/PT',
+    repoId: 'TelegramMessenger/TinyASR (en-es-it-pt)',
+    approxSizeMb: 35,
+    minRamGb: 0.2,
+    paramsLabel: '60M INT4',
+    tier: 'standard',
+    dtype: 'q4',
+    builtIn: true,
+    engine: 'tinyasr',
+    tinyasrSource: 'en-es-it-pt',
   },
 ];
 
@@ -235,4 +280,9 @@ export function getModelLabel(
 ): string {
   const found = getAllModelDefinitions(customModels).find((m) => m.id === modelId);
   return found ? found.shortLabel : modelId;
+}
+
+export function isTinyAsrModelId(modelId: string | undefined | null): boolean {
+  if (!modelId) return false;
+  return BUILTIN_WHISPER_MODELS.some((m) => m.id === modelId && m.engine === 'tinyasr');
 }

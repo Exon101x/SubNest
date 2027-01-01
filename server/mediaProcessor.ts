@@ -2,7 +2,12 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { MediaType, VideoExportAspect, VideoExportQuality } from '../src/shared/types.ts';
+import {
+  sanitizeVideoExportQuality,
+  type MediaType,
+  type VideoExportAspect,
+  type VideoExportQuality,
+} from '../src/shared/types.ts';
 
 const execFileAsync = promisify(execFile);
 const FFMPEG_BIN = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
@@ -27,7 +32,14 @@ export interface MediaProbeResult {
   hasAudio: boolean;
   width: number | null;
   height: number | null;
+  pixFmt: string | null;
+  colorPrimaries: string | null;
+  colorTransfer: string | null;
+  colorSpace: string | null;
+  colorRange: string | null;
   audioCodec: string | null;
+  audioSampleRate: number | null;
+  audioChannels: number | null;
   sizeBytes: number;
 }
 
@@ -49,40 +61,61 @@ export interface ExtractPcmFileOptions {
 
 export interface BurnVideoOptions {
   audioCodec?: string | null;
+  audioSampleRate?: number | null;
+  audioChannels?: number | null;
   width?: number | null;
   height?: number | null;
+  pixFmt?: string | null;
+  colorPrimaries?: string | null;
+  colorTransfer?: string | null;
+  colorSpace?: string | null;
+  colorRange?: string | null;
   threads?: number;
   aspectRatio?: VideoExportAspect;
   quality?: VideoExportQuality;
 }
+
+function toEven(value: number): number {
+  const rounded = Math.max(2, Math.round(value));
+  return rounded % 2 === 0 ? rounded : rounded + 1;
+}
+
+const LANCZOS_FLAGS = 'flags=lanczos+accurate_rnd+full_chroma_int';
 
 export function resolveExportDimensions(
   aspectRatio: VideoExportAspect | undefined,
   sourceWidth: number | null | undefined,
   sourceHeight: number | null | undefined,
 ): { width: number | null; height: number | null; filterPrefix: string } {
+  const sw = typeof sourceWidth === 'number' && sourceWidth > 0 ? sourceWidth : 0;
+  const sh = typeof sourceHeight === 'number' && sourceHeight > 0 ? sourceHeight : 0;
+
   if (aspectRatio === '16:9') {
+    const heightTarget = Math.max(1080, sh, sw > 0 ? Math.min(2160, Math.round((sw * 9) / 16)) : 0);
+    const width = toEven(Math.max(1920, sw, Math.round((heightTarget * 16) / 9)));
+    const height = toEven((width * 9) / 16);
     return {
-      width: 1920,
-      height: 1080,
-      filterPrefix:
-        'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,',
+      width,
+      height,
+      filterPrefix: `scale=${width}:${height}:force_original_aspect_ratio=decrease:${LANCZOS_FLAGS},pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,`,
     };
   }
   if (aspectRatio === '9:16') {
+    const maxDim = Math.max(sw, sh);
+    const height = toEven(Math.max(1920, sh, Math.min(3840, maxDim)));
+    const width = toEven((height * 9) / 16);
     return {
-      width: 1080,
-      height: 1920,
-      filterPrefix:
-        'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,',
+      width,
+      height,
+      filterPrefix: `scale=${width}:${height}:force_original_aspect_ratio=decrease:${LANCZOS_FLAGS},pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,`,
     };
   }
   if (aspectRatio === '1:1') {
+    const side = toEven(Math.max(1080, sw, sh));
     return {
-      width: 1080,
-      height: 1080,
-      filterPrefix:
-        'scale=1080:1080:force_original_aspect_ratio=decrease,pad=1080:1080:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,',
+      width: side,
+      height: side,
+      filterPrefix: `scale=${side}:${side}:force_original_aspect_ratio=decrease:${LANCZOS_FLAGS},pad=${side}:${side}:(ow-iw)/2:(oh-ih)/2:color=#0F172A,setsar=1,`,
     };
   }
   return {
@@ -91,6 +124,129 @@ export function resolveExportDimensions(
     filterPrefix: '',
   };
 }
+
+function sanitizeColorTag(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === 'unknown' || trimmed === 'reserved' || trimmed === 'unspecified') {
+    return null;
+  }
+  return trimmed;
+}
+
+const VALID_X264_COLOR_PRIMARIES = new Set([
+  'bt709',
+  'bt470m',
+  'bt470bg',
+  'smpte170m',
+  'smpte240m',
+  'film',
+  'bt2020',
+  'smpte428',
+  'smpte431',
+  'smpte432',
+]);
+const VALID_X264_COLOR_TRANSFER = new Set([
+  'bt709',
+  'bt470m',
+  'bt470bg',
+  'smpte170m',
+  'smpte240m',
+  'linear',
+  'log100',
+  'log316',
+  'iec61966-2-4',
+  'bt1361e',
+  'iec61966-2-1',
+  'bt2020-10',
+  'bt2020-12',
+  'smpte2084',
+  'arib-std-b67',
+]);
+const VALID_X264_COLOR_SPACE = new Set([
+  'gbr',
+  'bt709',
+  'fcc',
+  'bt470bg',
+  'smpte170m',
+  'smpte240m',
+  'ycgco',
+  'bt2020nc',
+  'bt2020c',
+  'smpte2085',
+  'chroma-derived-nc',
+  'chroma-derived-c',
+  'ictcp',
+]);
+
+function resolveOutputPixelFormat(sourcePixFmt: string | null | undefined): {
+  pixFmt: string;
+  profile: string | null;
+} {
+  const fmt = (sourcePixFmt ?? '').trim().toLowerCase();
+  const isHighDepth =
+    fmt.includes('10') || fmt.includes('p010') || fmt.includes('p210') || fmt.includes('12') || fmt.includes('16');
+  const is444 = fmt.includes('444');
+  const is422 = !is444 && (fmt.includes('422') || fmt.includes('p210'));
+
+  if (isHighDepth) {
+    if (is444) return { pixFmt: 'yuv444p10le', profile: 'high444' };
+    if (is422) return { pixFmt: 'yuv422p10le', profile: 'high422' };
+    return { pixFmt: 'yuv420p10le', profile: 'high10' };
+  }
+  if (is444) return { pixFmt: 'yuv444p', profile: 'high444' };
+  if (is422) return { pixFmt: 'yuv422p', profile: 'high422' };
+  return { pixFmt: 'yuv420p', profile: null };
+}
+
+function buildColorMetadataArgs(options?: BurnVideoOptions): {
+  ffmpegArgs: string[];
+  x264Params: string[];
+} {
+  const ffmpegArgs: string[] = [];
+  const x264Params: string[] = [];
+
+  const primaries = sanitizeColorTag(options?.colorPrimaries);
+  if (primaries && VALID_X264_COLOR_PRIMARIES.has(primaries)) {
+    ffmpegArgs.push('-color_primaries', primaries);
+    x264Params.push(`colorprim=${primaries}`);
+  }
+
+  const transfer = sanitizeColorTag(options?.colorTransfer);
+  if (transfer && VALID_X264_COLOR_TRANSFER.has(transfer)) {
+    ffmpegArgs.push('-color_trc', transfer);
+    x264Params.push(`transfer=${transfer}`);
+  }
+
+  const space = sanitizeColorTag(options?.colorSpace);
+  if (space && VALID_X264_COLOR_SPACE.has(space)) {
+    ffmpegArgs.push('-colorspace', space);
+    x264Params.push(`colormatrix=${space}`);
+  }
+
+  const range = sanitizeColorTag(options?.colorRange);
+  if (range === 'pc' || range === 'jpeg' || range === 'full') {
+    ffmpegArgs.push('-color_range', 'pc');
+    x264Params.push('fullrange=on');
+  } else if (range === 'tv' || range === 'mpeg' || range === 'limited') {
+    ffmpegArgs.push('-color_range', 'tv');
+    x264Params.push('fullrange=off');
+  }
+
+  return { ffmpegArgs, x264Params };
+}
+
+const MP4_COPY_AUDIO_CODECS = new Set(['aac', 'alac', 'mp3', 'ac3', 'eac3']);
+
+const QUALITY_ENCODING_CONFIG: Record<
+  VideoExportQuality,
+  { crf: string; preset: string; timeoutScale: number }
+> = {
+  master: { crf: '16', preset: 'slow', timeoutScale: 3.0 },
+  high: { crf: '18', preset: 'medium', timeoutScale: 2.0 },
+  balanced: { crf: '23', preset: 'fast', timeoutScale: 1.3 },
+  compact: { crf: '28', preset: 'veryfast', timeoutScale: 1.0 },
+};
 
 export async function checkMediaTools(): Promise<{
   ffmpegAvailable: boolean;
@@ -145,6 +301,13 @@ export async function probeMedia(filePath: string, fallbackMediaType: MediaType 
         codec_name?: string;
         width?: number;
         height?: number;
+        pix_fmt?: string;
+        color_primaries?: string;
+        color_transfer?: string;
+        color_space?: string;
+        color_range?: string;
+        sample_rate?: string;
+        channels?: number;
         disposition?: { attached_pic?: number };
       }>;
     };
@@ -159,6 +322,13 @@ export async function probeMedia(filePath: string, fallbackMediaType: MediaType 
     const hasAudio = Boolean(audioStream);
     const rawDuration = parsed.format?.duration ? Number(parsed.format.duration) : NaN;
     const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Number(rawDuration.toFixed(2)) : null;
+    const rawSampleRate = audioStream?.sample_rate ? Number(audioStream.sample_rate) : NaN;
+    const audioSampleRate =
+      Number.isFinite(rawSampleRate) && rawSampleRate > 0 ? Math.round(rawSampleRate) : null;
+    const audioChannels =
+      typeof audioStream?.channels === 'number' && audioStream.channels > 0
+        ? Math.round(audioStream.channels)
+        : null;
 
     let mediaType: MediaType = fallbackMediaType;
     if (hasVideo) {
@@ -174,7 +344,14 @@ export async function probeMedia(filePath: string, fallbackMediaType: MediaType 
       hasAudio,
       width: typeof videoStream?.width === 'number' && videoStream.width > 0 ? videoStream.width : null,
       height: typeof videoStream?.height === 'number' && videoStream.height > 0 ? videoStream.height : null,
+      pixFmt: videoStream?.pix_fmt?.toLowerCase() ?? null,
+      colorPrimaries: sanitizeColorTag(videoStream?.color_primaries),
+      colorTransfer: sanitizeColorTag(videoStream?.color_transfer),
+      colorSpace: sanitizeColorTag(videoStream?.color_space),
+      colorRange: sanitizeColorTag(videoStream?.color_range),
       audioCodec: audioStream?.codec_name?.toLowerCase() ?? null,
+      audioSampleRate,
+      audioChannels,
       sizeBytes: stat.size,
     };
   } catch {
@@ -185,7 +362,14 @@ export async function probeMedia(filePath: string, fallbackMediaType: MediaType 
       hasAudio: true,
       width: null,
       height: null,
+      pixFmt: null,
+      colorPrimaries: null,
+      colorTransfer: null,
+      colorSpace: null,
+      colorRange: null,
       audioCodec: null,
+      audioSampleRate: null,
+      audioChannels: null,
       sizeBytes: stat.size,
     };
   }
@@ -500,7 +684,7 @@ export async function burnSubtitlesIntoVideo(
 
       const subFilter = isAss
         ? `ass='${stagedSubName}'`
-        : `subtitles='${stagedSubName}':force_style='FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=24'`;
+        : `subtitles='${stagedSubName}':force_style='FontName=Noto Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=24'`;
 
       const { filterPrefix } = resolveExportDimensions(
         options?.aspectRatio,
@@ -509,69 +693,94 @@ export async function burnSubtitlesIntoVideo(
       );
       const filter = `${filterPrefix}${subFilter}`;
 
-      const audioArgs =
-        options?.audioCodec === 'aac'
-          ? ['-c:a', 'copy']
-          : ['-c:a', 'aac', '-b:a', '128k'];
+      const sourceAudioCodec = (options?.audioCodec ?? '').toLowerCase();
+      const audioArgs = MP4_COPY_AUDIO_CODECS.has(sourceAudioCodec)
+        ? ['-c:a', 'copy']
+        : [
+            '-c:a',
+            'aac',
+            '-b:a',
+            '256k',
+            ...(typeof options?.audioSampleRate === 'number' && options.audioSampleRate > 0
+              ? ['-ar', String(options.audioSampleRate)]
+              : []),
+            ...(typeof options?.audioChannels === 'number' && options.audioChannels > 0
+              ? ['-ac', String(options.audioChannels)]
+              : []),
+          ];
 
-      const crf =
-        options?.quality === 'high' ? '18' : options?.quality === 'compact' ? '28' : '23';
-
-      const isHighRes =
-        (options?.width ?? 0) > 1920 ||
-        (options?.height ?? 0) > 1080 ||
-        options?.aspectRatio === '16:9' ||
-        options?.aspectRatio === '9:16';
-      const isLongVideo = (durationSec ?? 0) > 1800;
-      const x264Preset = isHighRes || isLongVideo ? 'superfast' : 'veryfast';
+      const qualityKey = sanitizeVideoExportQuality(options?.quality);
+      const { crf, preset: x264Preset, timeoutScale } = QUALITY_ENCODING_CONFIG[qualityKey];
+      const { pixFmt, profile } = resolveOutputPixelFormat(options?.pixFmt);
+      const { ffmpegArgs: colorArgs, x264Params } = buildColorMetadataArgs(options);
       const threads = Math.max(1, options?.threads ?? 2);
+      const isUltraHd = (options?.width ?? 0) > 1920 || (options?.height ?? 0) > 1080;
+      const resFactor = isUltraHd ? 1.8 : 1.0;
 
-      // Duration-scaled ceiling (up to 2 hours) + 180s stall watchdog so healthy long encodes never get killed
+      // Duration-scaled ceiling (up to 4 hours for master/4K encodes) + 180s stall watchdog
       const effectiveHardTimeoutMs =
         typeof timeoutMs === 'number' && timeoutMs > 0
           ? timeoutMs
           : Math.max(
               300_000,
-              Math.min(2 * 60 * 60_000, Math.round((durationSec ?? 120) * 8000) + 240_000),
+              Math.min(
+                4 * 60 * 60_000,
+                Math.round((durationSec ?? 120) * 8000 * timeoutScale * resFactor) + 240_000,
+              ),
             );
       const stallTimeoutMs = 180_000;
 
-      const child = spawn(
-        FFMPEG_BIN,
-        [
-          '-nostdin',
-          '-y',
-          '-v',
-          'error',
-          '-i',
-          resolvedVideo,
-          '-map',
-          '0:v:0',
-          '-map',
-          '0:a:0?',
-          '-vf',
-          filter,
-          '-c:v',
-          'libx264',
-          '-preset',
-          x264Preset,
-          '-crf',
-          crf,
-          '-pix_fmt',
-          'yuv420p',
-          '-threads',
-          String(threads),
-          '-max_muxing_queue_size',
-          '2048',
-          ...audioArgs,
-          '-movflags',
-          '+faststart',
-          '-progress',
-          'pipe:1',
-          resolvedTmpOut,
-        ],
-        { cwd: stageDir, stdio: ['ignore', 'pipe', 'pipe'], shell: false },
+      const ffmpegArgs: string[] = [
+        '-nostdin',
+        '-y',
+        '-v',
+        'error',
+        '-i',
+        resolvedVideo,
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        '-vf',
+        filter,
+        '-c:v',
+        'libx264',
+        '-preset',
+        x264Preset,
+        '-crf',
+        crf,
+        '-pix_fmt',
+        pixFmt,
+      ];
+
+      if (profile) {
+        ffmpegArgs.push('-profile:v', profile);
+      }
+      if (colorArgs.length > 0) {
+        ffmpegArgs.push(...colorArgs);
+      }
+      if (x264Params.length > 0) {
+        ffmpegArgs.push('-x264-params', x264Params.join(':'));
+      }
+
+      ffmpegArgs.push(
+        '-threads',
+        String(threads),
+        '-max_muxing_queue_size',
+        '2048',
+        ...audioArgs,
+        '-movflags',
+        '+faststart',
+        '-progress',
+        'pipe:1',
+        resolvedTmpOut,
       );
+
+      const child = spawn(FFMPEG_BIN, ffmpegArgs, {
+        cwd: stageDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: false,
+      });
 
       let stderrText = '';
       let settled = false;

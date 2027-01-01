@@ -404,7 +404,10 @@ export const api = {
     return requestJson('/api/queue/resume', token, { method: 'POST' });
   },
 
-  updateSettings(token: string | null, partial: Partial<BotSettings>): Promise<{ settings: BotSettings }> {
+  updateSettings(
+    token: string | null,
+    partial: Partial<BotSettings> & { syncTelegramChats?: boolean },
+  ): Promise<{ settings: BotSettings; syncedChats?: number }> {
     return requestJson('/api/settings', token, {
       method: 'PATCH',
       body: JSON.stringify(partial),

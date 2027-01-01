@@ -11,6 +11,7 @@ import type {
   WhisperQuantization,
   WhisperTask,
 } from '../src/shared/types.ts';
+import { visualCharLength } from '../src/shared/subtitleStyles.ts';
 import {
   BUILTIN_WHISPER_MODELS,
   customConfigToDefinition,
@@ -19,6 +20,13 @@ import {
 } from '../src/shared/whisperModels.ts';
 import { assertPathInside } from './storage.ts';
 import { normalizeSegments } from './subtitleFormatters.ts';
+import {
+  evictIdleTinyAsrModels,
+  getTinyAsrModelStatus,
+  preloadTinyAsrModel,
+  transcribePcm16kWithTinyAsr,
+  transcribePcmFileWithTinyAsr,
+} from './tinyasrEngine.ts';
 
 const CACHE_DIR = process.env.SUBNEST_CACHE_DIR?.trim()
   ? path.resolve(process.env.SUBNEST_CACHE_DIR.trim())
@@ -259,7 +267,9 @@ export async function evictIdleWhisperModels(excludeModelId?: string): Promise<s
     await disposePipelineSafely(inst);
     evicted.push(id);
   }
-  if (evicted.length > 0) {
+  const evictedTinyAsr = evictIdleTinyAsrModels(excludeModelId, undefined, emitModelStatusChange);
+  evicted.push(...evictedTinyAsr);
+  if (evicted.length > evictedTinyAsr.length) {
     emitModelStatusChange();
   }
   return evicted;
@@ -355,6 +365,9 @@ function resolveModelRuntimeStatus(
 
 export function getModelStatuses(): WhisperModelStatus[] {
   return Array.from(modelRegistry.values()).map((def) => {
+    if (def.engine === 'tinyasr') {
+      return getTinyAsrModelStatus(def, CACHE_DIR);
+    }
     const st = ensureRuntimeEntry(def.id);
     const disk = inspectDiskCache(def.repoId);
     const cached = st.instance !== null || disk.cached;
@@ -369,6 +382,7 @@ export function getModelStatuses(): WhisperModelStatus[] {
       tier: def.tier,
       dtype: def.dtype,
       builtIn: def.builtIn,
+      engine: def.engine ?? 'whisper',
       cached,
       loaded: st.instance !== null,
       inUse: st.inUseCount > 0,
@@ -398,10 +412,14 @@ function estimateLoadedModelsRamGb(): number {
 export async function ensureWhisperModel(
   modelId: WhisperModelId,
   onStatusUpdate?: (progress: number | null, detail: string) => void,
-): Promise<AsrPipeline> {
+): Promise<AsrPipeline | null> {
   const def = modelRegistry.get(modelId);
   if (!def) {
-    throw new Error(`Whisper model "${modelId}" is not registered.`);
+    throw new Error(`Speech model "${modelId}" is not registered.`);
+  }
+  if (def.engine === 'tinyasr') {
+    await preloadTinyAsrModel(def, CACHE_DIR, onStatusUpdate, emitModelStatusChange);
+    return null;
   }
   const st = ensureRuntimeEntry(modelId);
 
@@ -604,8 +622,12 @@ export async function acquireWhisperModel(
   effectiveDtype: WhisperQuantization | null;
   release: () => void;
 }> {
-  if (!modelRegistry.has(modelId)) {
-    throw new Error(`Whisper model "${modelId}" is not registered.`);
+  const def = modelRegistry.get(modelId);
+  if (!def) {
+    throw new Error(`Speech model "${modelId}" is not registered.`);
+  }
+  if (def.engine === 'tinyasr') {
+    throw new Error(`TinyASR model "${modelId}" must run through the TinyASR transcriber.`);
   }
   const st = ensureRuntimeEntry(modelId);
   st.pendingAcquirers += 1;
@@ -613,6 +635,9 @@ export async function acquireWhisperModel(
     let transcriber = st.instance;
     if (!transcriber || st.loading) {
       transcriber = await ensureWhisperModel(modelId, onStatusUpdate);
+    }
+    if (!transcriber) {
+      throw new Error(`Failed to initialize Whisper pipeline for "${modelId}".`);
     }
     st.inUseCount += 1;
     st.lastUsedAt = Date.now();
@@ -674,6 +699,126 @@ interface AdaptiveWindow {
   hasSpeechEnergy: boolean;
 }
 
+const WHISPER_SENTENCE_END_RE = /[.!?।॥。！？؟…]["'”’)\]]*$/;
+const WHISPER_LEADING_PUNCT_RE = /^[,.;:!?।॥。！？、；：،؛)\]}>”’]+/;
+const CHECKPOINT_PIPELINE_VERSION = 3;
+
+/**
+ * Merges Whisper word-level timestamp chunks into natural, readable phrase cues
+ * aligned to punctuation, speech pauses, and visual character budgets (excluding
+ * combining marks such as Devanagari matras and Arabic diacritics).
+ * Returns non-word-level chunk arrays untouched.
+ */
+export function groupWordChunksIntoPhrases(
+  chunks: ReadonlyArray<RawWhisperChunk>,
+  options?: {
+    maxCharsPerLine?: number;
+    maxLines?: 1 | 2 | 3;
+  },
+): RawWhisperChunk[] {
+  const nonEmpty = chunks.filter((c) => typeof c.text === 'string' && c.text.trim().length > 0);
+  if (nonEmpty.length < 4) return [...nonEmpty];
+
+  let totalWords = 0;
+  let totalDur = 0;
+  let durCount = 0;
+  for (const ch of nonEmpty) {
+    const txt = ch.text!.trim();
+    totalWords += txt.split(/\s+/).filter(Boolean).length;
+    const t0 = ch.timestamp?.[0];
+    const t1 = ch.timestamp?.[1];
+    if (typeof t0 === 'number' && typeof t1 === 'number' && Number.isFinite(t0) && Number.isFinite(t1) && t1 >= t0) {
+      totalDur += t1 - t0;
+      durCount += 1;
+    }
+  }
+
+  const avgWordsPerChunk = totalWords / nonEmpty.length;
+  const avgDurSec = durCount > 0 ? totalDur / durCount : 0;
+  const looksWordLevel = avgWordsPerChunk <= 1.6 && (durCount === 0 || avgDurSec <= 1.3);
+  if (!looksWordLevel) return [...nonEmpty];
+
+  const maxCharsPerLine = Math.min(84, Math.max(16, Math.round(options?.maxCharsPerLine ?? 42)));
+  const maxLines = options?.maxLines ?? 2;
+  const maxCueChars = Math.min(168, maxCharsPerLine * maxLines);
+  const maxCueDurationSec = 6.5;
+  const pauseSplitSec = 0.55;
+
+  const grouped: RawWhisperChunk[] = [];
+  let cueText = '';
+  let cueStart = 0;
+  let cueEnd = 0;
+  let cueWordCount = 0;
+
+  const flushCue = () => {
+    const cleaned = cueText.replace(/\s+/g, ' ').trim();
+    if (cleaned) {
+      grouped.push({
+        text: cleaned,
+        timestamp: [cueStart, Math.max(cueStart + 0.1, cueEnd)],
+      });
+    }
+    cueText = '';
+    cueStart = 0;
+    cueEnd = 0;
+    cueWordCount = 0;
+  };
+
+  for (const ch of nonEmpty) {
+    const trimmed = ch.text!.trim();
+    const rawStart = ch.timestamp?.[0];
+    const rawEnd = ch.timestamp?.[1];
+    const start =
+      typeof rawStart === 'number' && Number.isFinite(rawStart) ? Math.max(0, rawStart) : cueEnd;
+    const end =
+      typeof rawEnd === 'number' && Number.isFinite(rawEnd) ? Math.max(start, rawEnd) : start + 0.15;
+
+    const attachTight = WHISPER_LEADING_PUNCT_RE.test(trimmed);
+
+    if (cueWordCount > 0) {
+      const gap = start - cueEnd;
+      const candidateLen =
+        visualCharLength(cueText) + (attachTight ? 0 : 1) + visualCharLength(trimmed);
+      const cueDuration = end - cueStart;
+      if (
+        gap > pauseSplitSec ||
+        (!attachTight && candidateLen > maxCueChars) ||
+        (!attachTight && cueDuration > maxCueDurationSec)
+      ) {
+        flushCue();
+      }
+    }
+
+    const tokenWords = trimmed.split(/\s+/).filter(Boolean).length || 1;
+    if (cueWordCount === 0) {
+      cueStart = start;
+      cueEnd = end;
+      cueText = trimmed;
+      cueWordCount = tokenWords;
+    } else {
+      cueText = attachTight ? `${cueText}${trimmed}` : `${cueText} ${trimmed}`;
+      cueEnd = Math.max(cueEnd, end);
+      cueWordCount += tokenWords;
+    }
+
+    if (
+      WHISPER_SENTENCE_END_RE.test(trimmed) &&
+      (cueWordCount >= 3 || visualCharLength(cueText) >= 18 || cueEnd - cueStart >= 2.2)
+    ) {
+      flushCue();
+    }
+  }
+
+  flushCue();
+  return grouped;
+}
+
+interface AdaptiveWindowResult {
+  windows: AdaptiveWindow[];
+  isActiveFrame: Uint8Array;
+  frameSize: number;
+}
+
 /**
  * Estimates the recording's background noise floor (15th-percentile RMS) and builds
  * pause-aligned speech windows with ±300ms hangover padding and 0.45s continuity
@@ -683,10 +828,12 @@ function buildAdaptiveWindowsFromFrameRms(
   frameRms: Float32Array,
   totalSamples: number,
   sampleRate: number,
-): AdaptiveWindow[] {
+): AdaptiveWindowResult {
   const frameSize = Math.floor(sampleRate * 0.1); // 100ms frames
   const frameCount = frameRms.length;
-  if (frameCount === 0 || totalSamples === 0) return [];
+  if (frameCount === 0 || totalSamples === 0) {
+    return { windows: [], isActiveFrame: new Uint8Array(0), frameSize };
+  }
 
   // Estimate background noise floor from 15th percentile of non-zero frames
   const sortedSample: number[] = [];
@@ -785,10 +932,14 @@ function buildAdaptiveWindowsFromFrameRms(
 
   // Fallback: if audio is extremely quiet across entire file, keep all windows so user still gets a pass
   if (windows.length > 0 && windows.every((w) => !w.hasSpeechEnergy)) {
-    return windows.map((w) => ({ ...w, hasSpeechEnergy: true }));
+    return {
+      windows: windows.map((w) => ({ ...w, hasSpeechEnergy: true })),
+      isActiveFrame,
+      frameSize,
+    };
   }
 
-  return windows;
+  return { windows, isActiveFrame, frameSize };
 }
 
 function computeInMemoryFrameRms(pcm16k: Float32Array, sampleRate: number): Float32Array {
@@ -891,6 +1042,7 @@ async function readPcmSliceFromFile(
 
 interface CheckpointHeader {
   type: 'header';
+  pipelineVersion?: number;
   modelId: string;
   language: string;
   task?: string;
@@ -920,6 +1072,7 @@ async function loadCheckpointMap(
     const header = JSON.parse(lines[0]) as Partial<CheckpointHeader>;
     if (
       header.type !== 'header' ||
+      (header.pipelineVersion ?? 1) !== (expected.pipelineVersion ?? CHECKPOINT_PIPELINE_VERSION) ||
       header.modelId !== expected.modelId ||
       header.language !== expected.language ||
       (header.task ?? 'transcribe') !== (expected.task ?? 'transcribe') ||
@@ -1113,16 +1266,25 @@ function mapRawChunksWithOffset(
   totalDuration: number,
 ): RawWhisperChunk[] {
   const out: RawWhisperChunk[] = [];
+  const rawMaxEnd = windowOffsetSec + Math.max(0.05, windowDurationSec);
+  const maxEnd =
+    Number.isFinite(totalDuration) && totalDuration > 0
+      ? Math.min(totalDuration, rawMaxEnd)
+      : rawMaxEnd;
+
+  const clampTs = (val: number): number => Math.min(maxEnd, Math.max(windowOffsetSec, val));
+
   if (Array.isArray(chunks) && chunks.length > 0) {
     for (const ch of chunks) {
       const ts0 =
         typeof ch.timestamp?.[0] === 'number' && Number.isFinite(ch.timestamp[0])
-          ? ch.timestamp[0] + windowOffsetSec
+          ? clampTs(ch.timestamp[0] + windowOffsetSec)
           : windowOffsetSec;
-      const ts1 =
+      const rawTs1 =
         typeof ch.timestamp?.[1] === 'number' && Number.isFinite(ch.timestamp[1])
-          ? ch.timestamp[1] + windowOffsetSec
-          : Math.min(totalDuration, windowOffsetSec + windowDurationSec);
+          ? clampTs(ch.timestamp[1] + windowOffsetSec)
+          : maxEnd;
+      const ts1 = Math.max(ts0, rawTs1);
       out.push({
         text: ch.text,
         timestamp: [ts0, ts1],
@@ -1131,7 +1293,7 @@ function mapRawChunksWithOffset(
   } else if (text && text.trim()) {
     out.push({
       text: text.trim(),
-      timestamp: [windowOffsetSec, Math.min(totalDuration, windowOffsetSec + windowDurationSec)],
+      timestamp: [windowOffsetSec, maxEnd],
     });
   }
   return out;
@@ -1192,13 +1354,18 @@ async function inferWindowResilient(
 
     let fullTokens: number[];
     try {
-      const generated = await model.generate!({
+      const genOpts: Record<string, unknown> = {
         inputs: input_features,
         decoder_input_ids: decoderInputTensor,
         return_timestamps: true,
-        no_repeat_ngram_size: 4,
-        repetition_penalty: 1.05,
-      });
+      };
+      if (typeof callOptions.no_repeat_ngram_size === 'number') {
+        genOpts.no_repeat_ngram_size = callOptions.no_repeat_ngram_size;
+      }
+      if (typeof callOptions.repetition_penalty === 'number') {
+        genOpts.repetition_penalty = callOptions.repetition_penalty;
+      }
+      const generated = await model.generate!(genOpts);
       fullTokens = generated[0].tolist().map(Number);
     } finally {
       try {
@@ -1235,12 +1402,25 @@ async function inferWindowResilient(
     if (promptDecoderIds && windowDurationSec <= 30) {
       return await runPromptedOnce(promptDecoderIds);
     }
-    return await runPipelineOnce(callOptions);
+    const primary = await runPipelineOnce(callOptions);
+    if (primary.length === 0 && callOptions.return_timestamps === 'word' && slice.length > 0) {
+      const fallbackOpts: Record<string, unknown> = {
+        ...callOptions,
+        return_timestamps: true,
+      };
+      delete fallbackOpts.no_repeat_ngram_size;
+      delete fallbackOpts.repetition_penalty;
+      return await runPipelineOnce(fallbackOpts);
+    }
+    return primary;
   } catch (firstErr) {
     if (signal?.aborted) throw new Error('Job canceled');
 
-    // Fall back cleanly without prompt conditioning or optional anti-loop kwargs if the model graph rejects them
-    const strippedOpts: Record<string, unknown> = { ...callOptions };
+    // Fall back cleanly to segment timestamps without prompt conditioning or optional anti-loop kwargs
+    const strippedOpts: Record<string, unknown> = {
+      ...callOptions,
+      return_timestamps: true,
+    };
     delete strippedOpts.no_repeat_ngram_size;
     delete strippedOpts.repetition_penalty;
 
@@ -1308,7 +1488,11 @@ async function runWindowedTranscription(params: {
       throw new Error('Job canceled');
     }
 
-    const windows = buildAdaptiveWindowsFromFrameRms(frameRms, totalSamples, sampleRate);
+    const { windows, isActiveFrame, frameSize } = buildAdaptiveWindowsFromFrameRms(
+      frameRms,
+      totalSamples,
+      sampleRate,
+    );
     const speechWindows = windows.filter((w) => w.hasSpeechEnergy);
     const totalSpeechWindows = Math.max(1, speechWindows.length);
     const skippedSilenceCount = windows.length - speechWindows.length;
@@ -1319,6 +1503,7 @@ async function runWindowedTranscription(params: {
       typeof options.initialPrompt === 'string' ? options.initialPrompt.trim().slice(0, 400) : '';
 
     const ckptMeta = {
+      pipelineVersion: CHECKPOINT_PIPELINE_VERSION,
       modelId: options.modelId,
       language: options.language,
       task: effectiveTask,
@@ -1339,12 +1524,20 @@ async function runWindowedTranscription(params: {
     let detectedLanguage: string | null = resolvedLanguage;
     let langDetectAttempted = resolvedLanguage !== null;
 
-    const buildCallOptions = (lang: string | null): Record<string, unknown> => {
+    const buildCallOptions = (
+      lang: string | null,
+      override?: { wordTimestamps?: boolean; noRepeatNgramSize?: number; repetitionPenalty?: number },
+    ): Record<string, unknown> => {
+      // Cross-attention word timestamps are unreliable for translation in transformers.js
+      const useWordTimestamps =
+        effectiveTask === 'transcribe' && override?.wordTimestamps !== false;
       const opts: Record<string, unknown> = {
-        return_timestamps: true,
+        return_timestamps: useWordTimestamps ? 'word' : true,
         force_full_sequences: false,
-        no_repeat_ngram_size: 4,
-        repetition_penalty: 1.05,
+        // Keep anti-loop decoding guards enabled on all languages; quantized Whisper
+        // collapses into infinite single-token loops (e.g. Hindi "पर पर पर...") without them.
+        no_repeat_ngram_size: override?.noRepeatNgramSize ?? 4,
+        repetition_penalty: override?.repetitionPenalty ?? 1.05,
       };
       if (multilingual) {
         opts.task = effectiveTask;
@@ -1417,7 +1610,7 @@ async function runWindowedTranscription(params: {
           })
         : null;
 
-      const windowChunks =
+      const rawWindowChunks =
         slice.length > 0
           ? await inferWindowResilient(
               transcriber,
@@ -1431,8 +1624,146 @@ async function runWindowedTranscription(params: {
             )
           : [];
 
-      rawChunks.push(...windowChunks);
-      await appendCheckpointWindow(options.checkpointPath, w, windowChunks);
+      let mergedWindowChunks = groupWordChunksIntoPhrases(rawWindowChunks, {
+        maxCharsPerLine: options.maxCharsPerLine,
+        maxLines: options.maxLines,
+      });
+
+      // Guard against degenerate repetition loops wiping out an active speech window
+      if (
+        slice.length > 0 &&
+        rawWindowChunks.length > 0 &&
+        normalizeSegments(mergedWindowChunks, totalDuration, {
+          maxCharsPerLine: options.maxCharsPerLine,
+          maxLines: options.maxLines,
+        }).length === 0
+      ) {
+        options.onTranscribeProgress?.(
+          Math.max(basePct, 8),
+          'Retrying speech window with stronger anti-loop guards...',
+        );
+        const retryOpts = buildCallOptions(resolvedLanguage, {
+          wordTimestamps: false,
+          noRepeatNgramSize: 3,
+          repetitionPenalty: 1.1,
+        });
+        const retryRaw = await inferWindowResilient(
+          transcriber,
+          slice,
+          windowOffsetSec,
+          totalDuration,
+          sampleRate,
+          retryOpts,
+          null,
+          options.signal,
+        );
+        const retryGrouped = groupWordChunksIntoPhrases(retryRaw, {
+          maxCharsPerLine: options.maxCharsPerLine,
+          maxLines: options.maxLines,
+        });
+        if (
+          normalizeSegments(retryGrouped, totalDuration, {
+            maxCharsPerLine: options.maxCharsPerLine,
+            maxLines: options.maxLines,
+          }).length > 0
+        ) {
+          mergedWindowChunks = retryGrouped;
+        }
+      }
+
+      // Automatic missing-tail recovery: if Whisper hits early EOS while active speech
+      // continues past lastEndSec + 2.5s, decode the remaining slice up to 2 times.
+      const winEndSec = win.endSample / sampleRate;
+      const winEndFrame = Math.min(isActiveFrame.length, Math.ceil(win.endSample / frameSize));
+      let prevRecoveryStartSample = win.startSample;
+
+      for (let recoveryPass = 0; recoveryPass < 2; recoveryPass++) {
+        if (mergedWindowChunks.length === 0 || options.signal?.aborted) break;
+
+        let lastEndSec = windowOffsetSec;
+        for (const ch of mergedWindowChunks) {
+          const endTs = ch.timestamp?.[1] ?? ch.timestamp?.[0];
+          if (typeof endTs === 'number' && Number.isFinite(endTs) && endTs > lastEndSec) {
+            lastEndSec = endTs;
+          }
+        }
+
+        if (winEndSec - lastEndSec <= 2.5) break;
+
+        const checkStartFrame = Math.max(0, Math.floor((lastEndSec * sampleRate) / frameSize));
+        let remainingActiveFrames = 0;
+        for (let f = checkStartFrame; f < winEndFrame; f++) {
+          if (isActiveFrame[f] === 1) {
+            remainingActiveFrames += 1;
+            if (remainingActiveFrames >= 6) break;
+          }
+        }
+        if (remainingActiveFrames < 6) break;
+
+        const recoveryStartSample = Math.max(
+          win.startSample,
+          Math.floor(Math.max(0, lastEndSec - 0.25) * sampleRate),
+        );
+        if (
+          recoveryStartSample <= prevRecoveryStartSample + Math.floor(sampleRate * 0.5) ||
+          win.endSample - recoveryStartSample < Math.floor(sampleRate * 0.6)
+        ) {
+          break;
+        }
+        prevRecoveryStartSample = recoveryStartSample;
+
+        options.onTranscribeProgress?.(
+          Math.max(basePct, 10),
+          'Recovering remaining speech tail...',
+        );
+        const tailSlice = await readSlice(recoveryStartSample, win.endSample);
+        if (tailSlice.length === 0) break;
+
+        const recoveryOpts = buildCallOptions(resolvedLanguage, {
+          wordTimestamps: false,
+          noRepeatNgramSize: 4,
+          repetitionPenalty: 1.05,
+        });
+        const recoveryRaw = await inferWindowResilient(
+          transcriber,
+          tailSlice,
+          recoveryStartSample / sampleRate,
+          totalDuration,
+          sampleRate,
+          recoveryOpts,
+          null,
+          options.signal,
+        );
+        const recoveryPhrases = groupWordChunksIntoPhrases(recoveryRaw, {
+          maxCharsPerLine: options.maxCharsPerLine,
+          maxLines: options.maxLines,
+        });
+        if (recoveryPhrases.length === 0) break;
+
+        const lastTextNorm = (mergedWindowChunks[mergedWindowChunks.length - 1]?.text ?? '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+        let addedAny = false;
+        let newLastEndSec = lastEndSec;
+
+        for (const ch of recoveryPhrases) {
+          const txt = (ch.text ?? '').replace(/\s+/g, ' ').trim();
+          if (!txt) continue;
+          const t0 = typeof ch.timestamp?.[0] === 'number' ? ch.timestamp[0] : lastEndSec;
+          const t1 = typeof ch.timestamp?.[1] === 'number' ? ch.timestamp[1] : t0;
+          if (t1 <= lastEndSec - 0.1 && txt.toLowerCase() === lastTextNorm) continue;
+          if (t1 <= lastEndSec + 0.05 && t0 < lastEndSec - 0.15) continue;
+          mergedWindowChunks.push(ch);
+          addedAny = true;
+          if (t1 > newLastEndSec) newLastEndSec = t1;
+        }
+
+        if (!addedAny || newLastEndSec - lastEndSec < 0.25) break;
+      }
+
+      rawChunks.push(...mergedWindowChunks);
+      await appendCheckpointWindow(options.checkpointPath, w, mergedWindowChunks);
 
       processedSpeechIdx += 1;
       st.lastUsedAt = Date.now();
@@ -1469,6 +1800,27 @@ export async function transcribePcmFile(
   sampleCount: number,
   options: TranscribeOptions,
 ): Promise<{ segments: SubtitleSegment[]; durationSec: number; detectedLanguage: string | null }> {
+  const def = modelRegistry.get(options.modelId);
+  if (def?.engine === 'tinyasr') {
+    return transcribePcmFileWithTinyAsr(
+      def,
+      pcmPath,
+      sampleCount,
+      CACHE_DIR,
+      {
+        language: options.language,
+        task: options.task,
+        initialPrompt: options.initialPrompt,
+        durationSec: options.durationSec,
+        maxCharsPerLine: options.maxCharsPerLine,
+        maxLines: options.maxLines,
+        signal: options.signal,
+        onModelProgress: options.onModelProgress,
+        onTranscribeProgress: options.onTranscribeProgress,
+      },
+      emitModelStatusChange,
+    );
+  }
   const handle = await fsp.open(pcmPath, 'r');
   try {
     const frameRms = await scanPcmFileFrameRms(handle, sampleCount, 16_000);
@@ -1490,6 +1842,26 @@ export async function transcribePcm16k(
   pcm16k: Float32Array,
   options: TranscribeOptions,
 ): Promise<{ segments: SubtitleSegment[]; durationSec: number; detectedLanguage: string | null }> {
+  const def = modelRegistry.get(options.modelId);
+  if (def?.engine === 'tinyasr') {
+    return transcribePcm16kWithTinyAsr(
+      def,
+      pcm16k,
+      CACHE_DIR,
+      {
+        language: options.language,
+        task: options.task,
+        initialPrompt: options.initialPrompt,
+        durationSec: options.durationSec,
+        maxCharsPerLine: options.maxCharsPerLine,
+        maxLines: options.maxLines,
+        signal: options.signal,
+        onModelProgress: options.onModelProgress,
+        onTranscribeProgress: options.onTranscribeProgress,
+      },
+      emitModelStatusChange,
+    );
+  }
   const frameRms = computeInMemoryFrameRms(pcm16k, 16_000);
   return runWindowedTranscription({
     totalSamples: pcm16k.length,

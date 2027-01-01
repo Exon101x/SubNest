@@ -16,7 +16,7 @@ import {
   sanitizeSubtitleStyle,
   SUBTITLE_STYLE_PRESETS,
 } from '../shared/subtitleStyles.ts';
-import { getAllModelDefinitions } from '../shared/whisperModels.ts';
+import { getAllModelDefinitions, isTinyAsrModelId } from '../shared/whisperModels.ts';
 import { api } from '../lib/api.ts';
 import { formatBytes, formatDuration } from '../lib/formatters.ts';
 import { getModelStatusDisplay } from '../lib/modelStatus.ts';
@@ -692,6 +692,11 @@ export function UploadMediaDrawer({
                     Translate to English
                   </button>
                 </div>
+                {task === 'translate' && isTinyAsrModelId(model) && (
+                  <p className="mt-1.5 text-[11px] text-[#D97706] dark:text-[#FBBF24]">
+                    TinyASR transcribes in the spoken language; pick a Whisper model for English translation.
+                  </p>
+                )}
               </div>
             </>
           )}
